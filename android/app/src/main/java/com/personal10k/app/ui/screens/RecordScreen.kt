@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal10k.app.data.local.AccountCacheEntity
+import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleIconBadge
 import com.personal10k.app.ui.theme.AppleSegmentedBar
@@ -327,7 +328,6 @@ fun RecordScreen(
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
                     items(categoryOptions, key = { it.account }) { opt ->
-                        val vis = CategoryVisuals.forAccount(opt.account, opt.row, palette)
                         val active = opt.account == selectedCat
                         Column(
                             modifier = Modifier
@@ -347,15 +347,13 @@ fun RecordScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(vis.color.copy(alpha = if (palette.isDark) 0.22f else 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(vis.icon, contentDescription = null, tint = vis.color, modifier = Modifier.size(21.dp))
-                            }
+                            AccountBadge(
+                                account = opt.account,
+                                name = opt.name,
+                                row = opt.row,
+                                size = 40.dp,
+                                cornerRadius = 11.dp
+                            )
                             Text(
                                 text = opt.shortLabel,
                                 style = MaterialTheme.typography.labelMedium,
@@ -394,7 +392,6 @@ fun RecordScreen(
                 AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                     LazyColumn(modifier = Modifier.fillMaxWidth().height(300.dp)) {
                         itemsIndexed(payOptions, key = { _, it -> it.account }) { idx, opt ->
-                            val vis = CategoryVisuals.forAccount(opt.account, opt.row, palette)
                             val active = opt.account == selectedPay
                             Row(
                                 modifier = Modifier
@@ -408,7 +405,13 @@ fun RecordScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                AppleIconBadge(vis.icon, vis.color, size = 32.dp, cornerRadius = 8.dp)
+                                AccountBadge(
+                                    account = opt.account,
+                                    name = opt.name,
+                                    row = opt.row,
+                                    size = 34.dp,
+                                    cornerRadius = 9.dp
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(opt.name, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
                                     opt.balance?.let { bal ->
@@ -584,20 +587,20 @@ fun RecordScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
             ) {
                 if (selectedType.needsCategory) {
-                    val vis = CategoryVisuals.forAccount(activeCatObj.account, activeCatObj.row, palette)
                     SelectorPill(
-                        icon = vis.icon,
-                        iconColor = vis.color,
+                        account = activeCatObj.account,
+                        name = activeCatObj.name,
+                        row = activeCatObj.row,
                         label = activeCatObj.shortLabel,
                         onClick = { showCategorySheet = true },
                         modifier = Modifier.weight(1f)
                     )
                 }
                 if (selectedType.needsPayAccount) {
-                    val vis = CategoryVisuals.forAccount(activePayObj.account, activePayObj.row, palette)
                     SelectorPill(
-                        icon = vis.icon,
-                        iconColor = vis.color,
+                        account = activePayObj.account,
+                        name = activePayObj.name,
+                        row = activePayObj.row,
                         label = activePayObj.shortLabel,
                         onClick = { showAccountSheet = true },
                         modifier = Modifier.weight(1f)
@@ -668,8 +671,9 @@ fun RecordScreen(
 
 @Composable
 private fun SelectorPill(
-    icon: ImageVector,
-    iconColor: Color,
+    account: String,
+    name: String,
+    row: String,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -689,15 +693,13 @@ private fun SelectorPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(iconColor.copy(alpha = if (palette.isDark) 0.22f else 0.14f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(16.dp))
-        }
+        AccountBadge(
+            account = account,
+            name = name,
+            row = row,
+            size = 28.dp,
+            cornerRadius = 8.dp
+        )
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,

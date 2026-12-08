@@ -1,11 +1,14 @@
 package com.personal10k.app.ui.theme
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -59,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personal10k.app.R
 import com.personal10k.app.data.security.ThemeMode
 import java.text.DecimalFormat
 import java.util.Locale
@@ -376,6 +382,109 @@ fun AppleSegmentedBar(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+data class BrandLogoSpec(
+    @DrawableRes val resId: Int,
+    val fullBleed: Boolean
+)
+
+object BrandLogos {
+    fun forAccount(account: String, name: String = ""): BrandLogoSpec? {
+        val isBalanceSheet = account.isBlank() || account.startsWith("Assets:") || account.startsWith("Liabilities:")
+        if (!isBalanceSheet) return null
+        val acc = account.lowercase()
+        val label = name.lowercase()
+        return when {
+            acc.contains("alipay") || acc.contains("yuebao") || label.contains("支付宝") || label.contains("余额宝") ->
+                BrandLogoSpec(R.drawable.ic_logo_alipay, fullBleed = true)
+            acc.contains("wechat") || label.contains("微信") ->
+                BrandLogoSpec(R.drawable.ic_logo_wechat, fullBleed = true)
+            acc.contains("meituan") || label.contains("美团") ->
+                BrandLogoSpec(R.drawable.ic_logo_meituan, fullBleed = true)
+            acc.contains("cmb") || acc.contains("zhaozhaobao") || acc.contains("ezhaodai") ||
+                label.contains("招行") || label.contains("招商") || label.contains("朝朝宝") || label.contains("e招贷") ->
+                BrandLogoSpec(R.drawable.ic_logo_cmb, fullBleed = false)
+            acc.contains("ccb") || label.contains("建行") || label.contains("建设银行") ->
+                BrandLogoSpec(R.drawable.ic_logo_ccb, fullBleed = false)
+            acc.contains("abc") || label.contains("农行") || label.contains("农业银行") ->
+                BrandLogoSpec(R.drawable.ic_logo_abc, fullBleed = false)
+            acc.contains("icbc") || label.contains("工行") || label.contains("工商银行") ->
+                BrandLogoSpec(R.drawable.ic_logo_icbc, fullBleed = false)
+            acc.contains("bocom") || acc.contains("comm") || label.contains("交行") || label.contains("交通银行") ->
+                BrandLogoSpec(R.drawable.ic_logo_bocom, fullBleed = false)
+            acc.contains("boc") || label.contains("中行") || label.contains("中国银行") ->
+                BrandLogoSpec(R.drawable.ic_logo_boc, fullBleed = false)
+            acc.contains("psbc") || label.contains("邮储") || label.contains("邮政") ->
+                BrandLogoSpec(R.drawable.ic_logo_psbc, fullBleed = false)
+            else -> null
+        }
+    }
+}
+
+@Composable
+fun AccountBadge(
+    account: String,
+    name: String = "",
+    row: String = "",
+    size: Dp = 36.dp,
+    cornerRadius: Dp = 10.dp
+) {
+    val palette = LocalP10kPalette.current
+    val brand = BrandLogos.forAccount(account, name)
+    val shape = RoundedCornerShape(cornerRadius)
+    if (brand != null) {
+        if (brand.fullBleed) {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .clip(shape),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = brand.resId),
+                    contentDescription = name.ifBlank { account },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .clip(shape)
+                    .background(Color.White)
+                    .border(
+                        width = 0.5.dp,
+                        color = if (palette.isDark) Color.White.copy(alpha = 0.14f) else palette.border,
+                        shape = shape
+                    )
+                    .padding(size * 0.15f),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = brand.resId),
+                    contentDescription = name.ifBlank { account },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    } else {
+        val vis = CategoryVisuals.forAccount(account, row, palette)
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(shape)
+                .background(vis.color.copy(alpha = if (palette.isDark) 0.22f else 0.13f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = vis.icon,
+                contentDescription = null,
+                tint = vis.color,
+                modifier = Modifier.size(size * 0.54f)
+            )
         }
     }
 }

@@ -61,6 +61,7 @@ import com.personal10k.app.data.local.EntrySyncStatus
 import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
 import com.personal10k.app.data.remote.MobilePostingDto
+import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.LocalP10kPalette
@@ -716,9 +717,15 @@ private fun PostingEntryRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        AccountBadge(
+            account = account,
+            name = name,
+            size = 28.dp,
+            cornerRadius = 8.dp
+        )
+        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
             Text(
                 text = name,
                 style = MaterialTheme.typography.bodyMedium,

@@ -58,6 +58,7 @@ import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.remote.MobileSnapshotDto
 import com.personal10k.app.data.remote.MobileStatementRowDto
 import com.personal10k.app.ui.components.StringDiagramCard
+import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.AppleSegmentedBar
@@ -652,7 +653,6 @@ private fun AppleAccountListCard(
 
     AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
         items.forEachIndexed { idx, acc ->
-            val vis = CategoryVisuals.forAccount(acc.account, acc.row, palette)
             val pct = (abs(acc.balance) / denom).toFloat().coerceIn(0f, 1f)
             Row(
                 modifier = Modifier
@@ -661,15 +661,13 @@ private fun AppleAccountListCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(vis.color.copy(alpha = if (palette.isDark) 0.22f else 0.13f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(vis.icon, contentDescription = null, tint = vis.color, modifier = Modifier.size(18.dp))
-                }
+                AccountBadge(
+                    account = acc.account,
+                    name = acc.name,
+                    row = acc.row,
+                    size = 36.dp,
+                    cornerRadius = 10.dp
+                )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

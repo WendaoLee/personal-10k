@@ -24,7 +24,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("APP_VERSION_CODE")?.toIntOrNull()) ?: 1
-        versionName = System.getenv("APP_VERSION_NAME")?.ifBlank { null } ?: "0.5.2"
+        versionName = System.getenv("APP_VERSION_NAME")?.ifBlank { null } ?: "0.5.3"
 
         vectorDrawables {
             useSupportLibrary = true
