@@ -303,8 +303,8 @@ fun AiChatScreen(
         }
     }
 
-    val totalListItems = remember(messages) {
-        messages.sumOf { if (it.role != "user" && it.drafts.isNotEmpty()) 2 else 1 }
+    val totalListItems: Int = remember(messages) {
+        messages.fold(0) { acc, m -> acc + if (m.role != "user" && m.drafts.isNotEmpty()) 2 else 1 }
     }
 
     // Track whether the user is near the bottom so streaming NEVER yanks them away when reading history
