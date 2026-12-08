@@ -187,24 +187,40 @@ if ($Mode -eq "pull") {
     Write-SyncLog "INFO" "Pulling ledger snapshot from $($cfg.remoteHost):$($cfg.remoteDir) ..."
     $remoteCmd = "tar -czf - -C '$($cfg.remoteDir)' ledger rules/categories.json"
 
-    # Stream compressed archive over SSH straight into staging file (binary-safe via cmd/Process)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = "ssh"
-    $psi.Arguments = "-o BatchMode=yes -o ConnectTimeout=12 $($cfg.remoteHost) `"$remoteCmd`""
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $fsOut = [System.IO.File]::Create($stageTar)
-    $copyTask = $proc.StandardOutput.BaseStream.CopyToAsync($fsOut)
-    $errTask = $proc.StandardError.ReadToEndAsync()
-    $proc.WaitForExit()
-    $copyTask.Wait()
-    $fsOut.Close()
-    $sshErr = $errTask.Result
+    # Stream compressed archive over SSH straight into staging file with 1 automatic retry for transient hiccups
+    $sshOk = $false
+    $lastSshErr = ""
+    $lastExit = -1
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+      if (Test-Path $stageTar) { Remove-Item $stageTar -Force -ErrorAction SilentlyContinue }
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = "ssh"
+      $psi.Arguments = "-o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 $($cfg.remoteHost) `"$remoteCmd`""
+      $psi.UseShellExecute = $false
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $proc = [System.Diagnostics.Process]::Start($psi)
+      $fsOut = [System.IO.File]::Create($stageTar)
+      $copyTask = $proc.StandardOutput.BaseStream.CopyToAsync($fsOut)
+      $errTask = $proc.StandardError.ReadToEndAsync()
+      $proc.WaitForExit()
+      $copyTask.Wait()
+      $fsOut.Close()
+      $lastSshErr = ($errTask.Result).Trim()
+      $lastExit = $proc.ExitCode
 
-    if ($proc.ExitCode -ne 0 -or (Get-Item $stageTar).Length -lt 100) {
-      throw "SSH 拉取失败 (exit=$($proc.ExitCode)): $sshErr"
+      if ($lastExit -eq 0 -and (Test-Path $stageTar) -and (Get-Item $stageTar).Length -ge 100) {
+        $sshOk = $true
+        break
+      }
+      if ($attempt -lt 2) {
+        Write-SyncLog "WARN" "SSH pull attempt $attempt failed (exit=$lastExit): $lastSshErr; retrying..."
+        Start-Sleep -Milliseconds 1200
+      }
+    }
+
+    if (-not $sshOk) {
+      throw "SSH 拉取失败 (exit=$lastExit): $lastSshErr"
     }
 
     & tar -xzf $stageTar -C $stageDir
@@ -232,12 +248,12 @@ if ($Mode -eq "pull") {
       New-Item -ItemType Directory -Force -Path (Join-Path $GitArchiveDir "rules") | Out-Null
       Copy-Item $stagedRules (Join-Path $GitArchiveDir "rules\categories.json") -Force
     }
-    & git -C $GitArchiveDir add -A | Out-Null
+    & git -C $GitArchiveDir -c core.autocrlf=false -c core.safecrlf=false add -A 2>$null | Out-Null
     $gitChanges = (& git -C $GitArchiveDir status --porcelain)
     $contentChanged = [bool]($gitChanges -and $gitChanges.Length -gt 0)
     if ($contentChanged) {
       $commitMsg = "snapshot $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) | txs=$($guardInfo.staged.txs) | files=$($guardInfo.staged.files) | sha=$($treeHash.Substring(0,12))"
-      & git -C $GitArchiveDir commit -m $commitMsg | Out-Null
+      & git -C $GitArchiveDir commit -m $commitMsg 2>$null | Out-Null
     }
 
     # 2. Save immutable .tar.gz + .sha256 snapshot if content changed OR no snapshot exists today
@@ -259,6 +275,9 @@ if ($Mode -eq "pull") {
       Copy-Item $stagedRules $LocalRulesFile -Force
     }
     Write-SyncLog "INFO" "Local ledger synchronized cleanly (txs=$($guardInfo.staged.txs), accounts=$($guardInfo.staged.accounts))."
+  } catch {
+    Write-SyncLog "ERROR" "Pull failed: $($_.Exception.Message)"
+    throw
   } finally {
     if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
   }
@@ -284,11 +303,11 @@ if ($Mode -eq "push") {
     Pop-Location
 
     Write-SyncLog "INFO" "Taking remote safety backup and uploading local ledger to $($cfg.remoteHost) ..."
-    $remotePre = "mkdir -p '$($cfg.remoteDir)/data/remote-backups' && tar -czf '$($cfg.remoteDir)/data/remote-backups/pre-push-$stamp.tar.gz' -C '$($cfg.remoteDir)' ledger rules/categories.json && tar -xzf - -C '$($cfg.remoteDir)'"
+    $remotePre = "mkdir -p '$($cfg.remoteDir)/data/remote-backups' && tar -czf '$($cfg.remoteDir)/data/remote-backups/pre-push-$stamp.tar.gz' -C '$($cfg.remoteDir)' ledger rules/categories.json && tar --unlink-first -xzf - -C '$($cfg.remoteDir)'"
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "ssh"
-    $psi.Arguments = "-o BatchMode=yes -o ConnectTimeout=12 $($cfg.remoteHost) `"$remotePre`""
+    $psi.Arguments = "-o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 $($cfg.remoteHost) `"$remotePre`""
     $psi.UseShellExecute = $false
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardError = $true
@@ -297,12 +316,15 @@ if ($Mode -eq "push") {
     $fsIn.CopyTo($proc.StandardInput.BaseStream)
     $fsIn.Close()
     $proc.StandardInput.Close()
-    $errOut = $proc.StandardError.ReadToEnd()
+    $errOut = ($proc.StandardError.ReadToEnd()).Trim()
     $proc.WaitForExit()
     if ($proc.ExitCode -ne 0) {
       throw "推送至远端失败 (exit=$($proc.ExitCode)): $errOut"
     }
     Write-SyncLog "INFO" "Successfully pushed verified local ledger to $($cfg.remoteHost):$($cfg.remoteDir) (remote backup: pre-push-$stamp.tar.gz)"
+  } catch {
+    Write-SyncLog "ERROR" "Push failed: $($_.Exception.Message)"
+    throw
   } finally {
     if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force -ErrorAction SilentlyContinue }
   }

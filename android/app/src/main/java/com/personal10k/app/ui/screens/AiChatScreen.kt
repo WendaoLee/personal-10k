@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -140,8 +141,12 @@ import com.personal10k.app.R
 import com.personal10k.app.data.ai.AiChatMessage
 import com.personal10k.app.data.ai.AiDraftEntry
 import com.personal10k.app.data.ai.AttachedDocument
+import com.personal10k.app.data.ai.ConversationSearchHit
 import com.personal10k.app.data.ai.EncodedImage
+import com.personal10k.app.data.ai.UserMemoryBundle
 import com.personal10k.app.data.local.AccountCacheEntity
+import com.personal10k.app.data.local.AiSessionEntity
+import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.security.AiConfig
 import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.AccountBadge
@@ -161,6 +166,13 @@ import kotlin.math.abs
 @Composable
 fun AiChatScreen(
     aiConfig: AiConfig,
+    activeSessionId: String,
+    sessions: List<AiSessionEntity>,
+    searchHits: List<ConversationSearchHit>,
+    userMemory: UserMemoryBundle,
+    memorySnapshots: List<UserMemorySnapshotEntity>,
+    distillingSessionId: String?,
+    isSyncingMemory: Boolean,
     messages: List<AiChatMessage>,
     pendingImages: List<EncodedImage>,
     pendingDocs: List<AttachedDocument>,
@@ -196,7 +208,16 @@ fun AiChatScreen(
     onDismissDraft: (msgId: String, draftId: String) -> Unit,
     onCommitDraft: (msgId: String, draft: AiDraftEntry) -> Unit,
     onCommitAllDrafts: (msgId: String) -> Unit,
-    onClearChat: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenSession: (String) -> Unit,
+    onDistillSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit,
+    onSearchHistory: (String) -> Unit,
+    onAddManualMemory: (sectionKey: String, text: String) -> Unit,
+    onRemoveManualMemory: (sectionKey: String, entryText: String) -> Unit,
+    onRollbackMemory: (Int) -> Unit,
+    onSyncMemoryNow: () -> Unit,
+    onBuildExportText: suspend () -> String,
     onBack: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -214,6 +235,7 @@ fun AiChatScreen(
 
     var inputText by remember { mutableStateOf("") }
     var showConfigSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
     var showAttachmentTray by remember { mutableStateOf(false) }
     var isVoiceMode by remember { mutableStateOf(false) }
     var isCancellingVoice by remember { mutableStateOf(false) }
@@ -343,6 +365,28 @@ fun AiChatScreen(
     }
     val accRowMap = remember(accounts) { accounts.associate { it.account to it.row } }
 
+    if (showHistorySheet) {
+        AiHistoryMemorySheet(
+            activeSessionId = activeSessionId,
+            sessions = sessions,
+            searchHits = searchHits,
+            userMemory = userMemory,
+            snapshots = memorySnapshots,
+            distillingSessionId = distillingSessionId,
+            isSyncing = isSyncingMemory,
+            onSearch = onSearchHistory,
+            onOpenSession = onOpenSession,
+            onDistillSession = onDistillSession,
+            onDeleteSession = onDeleteSession,
+            onAddManualMemory = onAddManualMemory,
+            onRemoveManualMemory = onRemoveManualMemory,
+            onRollbackMemory = onRollbackMemory,
+            onSyncNow = onSyncMemoryNow,
+            onBuildExportText = onBuildExportText,
+            onDismiss = { showHistorySheet = false }
+        )
+    }
+
     if (showConfigSheet) {
         AiConfigBottomSheet(
             initial = aiConfig,
@@ -387,16 +431,26 @@ fun AiChatScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.align(Alignment.CenterStart)
+            Row(
+                modifier = Modifier.align(Alignment.CenterStart),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = palette.ink,
-                    modifier = Modifier.size(22.dp)
-                )
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = palette.ink,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                IconButton(onClick = { showHistorySheet = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = "历史对话与记忆",
+                        tint = palette.ink2,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
             }
 
             // Center: Pure avatar-only anchor (tap to open API config)
@@ -429,7 +483,7 @@ fun AiChatScreen(
             ) {
                 if (messages.isNotEmpty()) {
                     IconButton(
-                        onClick = onClearChat,
+                        onClick = onNewChat,
                         enabled = !isSending
                     ) {
                         Icon(

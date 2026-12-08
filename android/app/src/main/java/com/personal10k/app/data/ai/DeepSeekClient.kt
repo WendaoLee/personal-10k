@@ -75,6 +75,12 @@ data class AiChatResult(
     val citations: List<AiCitation>
 )
 
+data class DistillSessionResult(
+    val headline: String,
+    val summary: String,
+    val memoryEdits: List<UserMemoryEdit>
+)
+
 private class StreamAccumulator {
     val content = StringBuilder()
     val reasoning = StringBuilder()
@@ -304,6 +310,9 @@ class DeepSeekClient {
         accounts: List<AccountCacheEntity>,
         syncedTxs: List<SyncedTxEntity>,
         unsynced: List<PendingEntryEntity>,
+        userMemoryPrompt: String = "",
+        memoryStore: AiMemoryStore? = null,
+        currentSessionId: String? = null,
         onProgress: (reasoning: String, content: String, statusNote: String?) -> Unit
     ): AiChatResult = withContext(Dispatchers.IO) {
         if (config.apiKey.isBlank()) {
@@ -321,7 +330,7 @@ class DeepSeekClient {
         val messages = JSONArray()
         messages.put(JSONObject().apply {
             put("role", "system")
-            put("content", buildCacheFriendlySystemPrompt(snapshot, accounts))
+            put("content", buildCacheFriendlySystemPrompt(snapshot, accounts, userMemoryPrompt))
         })
 
         // Include recent clean text history (keep images out of old turns to save tokens & allow text-only Pro models)
@@ -478,6 +487,8 @@ class DeepSeekClient {
                     "get_financial_summary" -> "正在读取财报摘要..."
                     "get_account_balances" -> "正在核对账户余额..."
                     "search_transactions" -> "正在检索本地流水..."
+                    "search_past_conversations" -> "正在翻阅历史对话..."
+                    "read_past_conversation" -> "正在查看历史对话细节..."
                     "propose_entries" -> "正在校验记账草稿..."
                     else -> "正在处理..."
                 }
@@ -490,6 +501,8 @@ class DeepSeekClient {
                     accounts = accounts,
                     syncedTxs = syncedTxs,
                     unsynced = unsynced,
+                    memoryStore = memoryStore,
+                    currentSessionId = currentSessionId,
                     outDrafts = proposedDrafts
                 )
                 messages.put(JSONObject().apply {
@@ -644,18 +657,136 @@ class DeepSeekClient {
     }
 
     /**
+     * Linger-style session distillation: generates a crisp headline, a 2-3 sentence unslop summary,
+     * and structured incremental `userMemoryUpdate` edits with verbatim user quotes (`quotedIn`).
+     */
+    suspend fun distillSessionAndMemory(
+        config: AiConfig,
+        sessionMessages: List<AiChatMessage>,
+        currentMemory: Map<String, List<UserMemoryEntry>>,
+        today: String = LocalDate.now().toString()
+    ): DistillSessionResult = withContext(Dispatchers.IO) {
+        if (config.apiKey.isBlank()) throw IOException("请先配置 DeepSeek API Key")
+        val clean = sessionMessages.filter { !it.isStreaming && !it.isError }
+        val transcript = buildString {
+            for (m in clean.takeLast(24)) {
+                val speaker = if (m.role == "user") "【你】" else "【鲸鲸】"
+                appendLine("$speaker ${m.text.take(900)}")
+            }
+        }.trim()
+        if (transcript.isEmpty()) throw IOException("对话内容为空")
+
+        val currentMemJson = UserMemoryEngine.toSectionsJson(currentMemory)
+        val cap = UserMemoryEngine.measureCapacity(currentMemory)
+        val model = config.chatModel.ifBlank { AiConfig.DEFAULT_CHAT_MODEL }
+        val isDeepSeek = isDeepSeekEndpoint(config.baseUrl, model)
+
+        val sysPrompt = """
+你是个人财务记忆整理引擎，请根据下方一次完整对话输出严格 JSON（不要加 Markdown 代码块以外的多余文字）：
+{
+  "headline": "8~18字中文主题标题（直观概括本次核心财务议题）",
+  "summary": "2~3句短句梗概：只写处理了什么财务问题、最终结论或已入账/待办结果。禁止套话、禁止嵌套括号和斜杠缩写。",
+  "edits": [
+    {
+      "op": "add | replace | delete",
+      "section": "profile | accounts_and_rules | income_and_career | goals_and_risk | milestones",
+      "old": "当 op 为 replace 或 delete 时，必须逐字精确匹配当前记忆中的旧条目文本（或字符串数组）",
+      "text": "当 op 为 add 或 replace 时的单行简洁中文事实（<=120字，不要在末尾写日期方括号；若为 milestones 必须以 YYYY-MM-DD 开头）",
+      "quote": "当 op 为 add 或 replace 时必填：逐字摘录对话中【你】本人说过的原话片段（允许用...连接同句片段），严禁引用【鲸鲸】的回复！"
+    }
+  ]
+}
+
+严格守则：
+1. 只沉淀稳定、长期有价值的个人财务事实、账户归类口径、收支结构、理财目标或重大财务节点；一次性买菜/咖啡/临时查余额绝对不要写入 edits（此时 edits 返回 []）。
+2. 当前记忆分区上限：profile<=6, accounts_and_rules<=8, income_and_career<=5, goals_and_risk<=6, milestones<=8。当前容量 ${cap.currentBytes}/${cap.targetBytes} 字节${if (cap.needsCompact) "（偏满，请优先用 replace 合并冗余条目）" else ""}。
+3. 严禁编造用户没亲口说过的话；所有 quote 必须能直接在【你】的发言中精确找到。
+4. 当前日期：$today
+        """.trimIndent()
+
+        val userPrompt = """
+【当前用户长期财务记忆 JSON】
+$currentMemJson
+
+【本次对话记录】
+$transcript
+        """.trimIndent()
+
+        val reqBody = JSONObject().apply {
+            put("model", model)
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", sysPrompt))
+                put(JSONObject().put("role", "user").put("content", userPrompt))
+            })
+            put("response_format", JSONObject().put("type", "json_object"))
+            if (isDeepSeek) {
+                put("thinking", JSONObject().put("type", "disabled"))
+            }
+            if (!model.contains("reasoner", ignoreCase = true)) {
+                put("temperature", 0.1)
+            }
+        }
+
+        val url = "${normalizeBase(config.baseUrl)}/chat/completions"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .post(reqBody.toString().toRequestBody(jsonMedia))
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException(extractApiError(raw, "记忆沉淀请求失败 (HTTP ${resp.code})"))
+            }
+            val content = JSONObject(raw)
+                .optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")?.optString("content").orEmpty().trim()
+            val cleanedJson = content
+                .removePrefix("```json").removePrefix("```")
+                .removeSuffix("```").trim()
+            val obj = JSONObject(cleanedJson)
+            val headline = obj.optString("headline").trim().take(36)
+            val summary = obj.optString("summary").trim().take(360)
+            val editsArr = obj.optJSONArray("edits") ?: JSONArray()
+            val edits = mutableListOf<UserMemoryEdit>()
+            for (i in 0 until editsArr.length()) {
+                val e = editsArr.optJSONObject(i) ?: continue
+                val oldVal = e.opt("old")
+                val oldList = when (oldVal) {
+                    is JSONArray -> (0 until oldVal.length()).mapNotNull { oldVal.optString(it).takeIf { s -> s.isNotBlank() } }
+                    is String -> listOfNotNull(oldVal.takeIf { it.isNotBlank() })
+                    else -> emptyList()
+                }
+                edits.add(
+                    UserMemoryEdit(
+                        op = e.optString("op"),
+                        section = e.optString("section"),
+                        oldList = oldList,
+                        text = e.optString("text"),
+                        quote = e.optString("quote")
+                    )
+                )
+            }
+            DistillSessionResult(headline = headline, summary = summary, memoryEdits = edits)
+        }
+    }
+
+    /**
      * Prefix-stable system prompt designed to maximize DeepSeek automatic KV Context Cache hits ($0.003/1M).
-     * Static rules & Chart of Accounts come FIRST; dynamic date/balances come at the end.
+     * Static rules, Chart of Accounts, and stable long-term memory come FIRST; dynamic date/balances come at the end.
      */
     private fun buildCacheFriendlySystemPrompt(
         snapshot: MobileSnapshotDto?,
-        accounts: List<AccountCacheEntity>
+        accounts: List<AccountCacheEntity>,
+        userMemoryPrompt: String = ""
     ): String {
         val staticAccounts = accounts.joinToString("\n") { a ->
             "- ${a.account} | ${a.name} (${a.root})"
         }
         val today = LocalDate.now().toString()
         val closedThrough = snapshot?.closedThrough ?: "尚未冻结"
+        val memBlock = if (userMemoryPrompt.isNotBlank()) "\n\n$userMemoryPrompt" else ""
 
         return """
 你是用户的个人 US GAAP / Form 10-K 复式财务助手「鲸鲸」。回答简洁、准确、说人话，可使用清晰简洁的 Markdown（标题、列表、对账表格）排版；绝不编造不存在的账本数据或科目代码。
@@ -671,6 +802,7 @@ class DeepSeekClient {
 
 工作原则：
 - 询问余额、消费统计、核对账单或查重时，先调用本地查询工具拿到真实数据再回答。
+- 询问以前聊过的财务决策、保单结论或历史对账记录时，先调用 search_past_conversations 和 read_past_conversation 查阅本地历史记忆。
 - 询问实时市场行情、最新税法、理财产品利率或链接内容时，可调用联网搜索/网页读取工具查证。
 - 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。
 - 调用 propose_entries 后，客户端会在你的回复下方自动渲染「待确认入账」卡片。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
@@ -678,7 +810,7 @@ class DeepSeekClient {
 - 金额一律用数字（除 mtm_stock/mtm_ins 外均为正数）；未写年份时按当前年份推断。
 
 用户的真实科目表（生成草稿时必须严格从以下 account 代码中选取）：
-$staticAccounts
+$staticAccounts$memBlock
 
 --- 动态账本状态 ---
 当前日期：$today
@@ -726,6 +858,25 @@ $staticAccounts
             required = emptyList()
         ))
         put(toolDef(
+            name = "search_past_conversations",
+            desc = "按关键词或日期检索你与用户之前的本地历史对话记录（返回匹配会话标题、梗概与命中片段）",
+            props = JSONObject().apply {
+                put("query", JSONObject().apply { put("type", "string"); put("description", "搜索关键词（如：保单、国债逆回购、信用卡对账）") })
+                put("date", JSONObject().apply { put("type", "string"); put("description", "可选日期前缀过滤，如 YYYY-MM-DD 或 YYYY-MM") })
+                put("limit", JSONObject().apply { put("type", "integer"); put("description", "最多返回条数，默认 6") })
+            },
+            required = emptyList()
+        ))
+        put(toolDef(
+            name = "read_past_conversation",
+            desc = "读取某一条历史对话的上下文轮次细节，需传入 search_past_conversations 返回的 sessionId",
+            props = JSONObject().apply {
+                put("sessionId", JSONObject().apply { put("type", "string"); put("description", "历史会话 ID") })
+                put("query", JSONObject().apply { put("type", "string"); put("description", "可选：按关键词定位命中轮次并带出前后上下文") })
+            },
+            required = listOf("sessionId")
+        ))
+        put(toolDef(
             name = "propose_entries",
             desc = "向用户提交 1 笔或多笔结构化记账草稿卡片，由用户核对后一键确认入账",
             props = JSONObject().apply {
@@ -768,13 +919,15 @@ $staticAccounts
         }
     }
 
-    private fun executeLocalTool(
+    private suspend fun executeLocalTool(
         name: String,
         args: JSONObject,
         snapshot: MobileSnapshotDto?,
         accounts: List<AccountCacheEntity>,
         syncedTxs: List<SyncedTxEntity>,
         unsynced: List<PendingEntryEntity>,
+        memoryStore: AiMemoryStore?,
+        currentSessionId: String?,
         outDrafts: MutableList<AiDraftEntry>
     ): String {
         return when (name) {
@@ -857,6 +1010,37 @@ $staticAccounts
                     put("unsyncedCount", unsynced.size)
                     put("transactions", arr)
                 }.toString()
+            }
+            "search_past_conversations" -> {
+                if (memoryStore == null) return """{"hits":[]}"""
+                val q = args.optString("query").trim()
+                val datePrefix = args.optString("date").trim().takeIf { it.isNotEmpty() }
+                val limit = args.optInt("limit", 6).coerceIn(1, 15)
+                val hits = memoryStore.searchConversations(
+                    query = q,
+                    datePrefix = datePrefix,
+                    excludeSessionId = currentSessionId,
+                    limit = limit
+                )
+                val arr = JSONArray()
+                for (h in hits) {
+                    arr.put(JSONObject().apply {
+                        put("sessionId", h.sessionId)
+                        put("date", h.sessionDate)
+                        put("title", h.title)
+                        put("summary", h.summary)
+                        put("turnCount", h.turnCount)
+                        put("snippet", h.snippet)
+                    })
+                }
+                JSONObject().put("hits", arr).toString()
+            }
+            "read_past_conversation" -> {
+                if (memoryStore == null) return """{"error":"记忆库未就绪"}"""
+                val sid = args.optString("sessionId").trim()
+                if (sid.isEmpty()) return """{"error":"缺少 sessionId"}"""
+                val q = args.optString("query").trim().takeIf { it.isNotEmpty() }
+                memoryStore.readConversationContext(sessionId = sid, query = q, contextTurns = 2).toString()
             }
             "propose_entries" -> {
                 val arr = args.optJSONArray("entries") ?: JSONArray()

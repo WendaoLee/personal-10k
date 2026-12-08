@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -72,6 +73,76 @@ data class SnapshotCacheEntity(
     @PrimaryKey val id: Int = 1,
     val json: String,
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+// ===== Linger-style Local SQLite AI Conversation & Financial Memory Tables (Room v4) =====
+
+@Entity(
+    tableName = "ai_sessions",
+    indices = [Index(value = ["updatedAt"])]
+)
+data class AiSessionEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val summary: String = "",
+    val sessionDate: String,
+    val turnCount: Int = 0,
+    val memoryDistilledAt: Long? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null,
+    val dirty: Boolean = true
+)
+
+@Entity(
+    tableName = "ai_messages",
+    indices = [Index(value = ["sessionId", "seq"])]
+)
+data class AiMessageEntity(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val seq: Int,
+    val role: String,
+    val text: String,
+    val reasoning: String? = null,
+    val modelUsed: String? = null,
+    val docNamesJson: String = "[]",
+    val imageCount: Int = 0,
+    val draftsJson: String = "[]",
+    val citationsJson: String = "[]",
+    val isError: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "ai_chunks",
+    indices = [Index(value = ["sessionId"])]
+)
+data class AiChunkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val sessionId: String,
+    val turnIdx: Int,
+    val heading: String,
+    val body: String,
+    val headingTokens: String,
+    val bodyTokens: String
+)
+
+@Entity(tableName = "user_memory_state")
+data class UserMemoryStateEntity(
+    @PrimaryKey val id: Int = 1,
+    val version: Int = 0,
+    val sectionsJson: String = "{}",
+    val updatedAt: Long = 0L,
+    val dirty: Boolean = false
+)
+
+@Entity(tableName = "user_memory_snapshots")
+data class UserMemorySnapshotEntity(
+    @PrimaryKey val version: Int,
+    val sectionsJson: String,
+    val reason: String = "",
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -158,14 +229,105 @@ interface SnapshotCacheDao {
     suspend fun clear()
 }
 
+@Dao
+interface AiMemoryDao {
+    @Query("SELECT * FROM ai_sessions WHERE deletedAt IS NULL ORDER BY updatedAt DESC LIMIT 200")
+    fun observeSessions(): Flow<List<AiSessionEntity>>
+
+    @Query("SELECT * FROM ai_sessions WHERE deletedAt IS NULL ORDER BY updatedAt DESC LIMIT 200")
+    suspend fun getActiveSessions(): List<AiSessionEntity>
+
+    @Query("SELECT * FROM ai_sessions WHERE id = :id LIMIT 1")
+    suspend fun getSession(id: String): AiSessionEntity?
+
+    @Query("SELECT * FROM ai_sessions WHERE dirty = 1 ORDER BY updatedAt ASC")
+    suspend fun getDirtySessions(): List<AiSessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(session: AiSessionEntity)
+
+    @Query("UPDATE ai_sessions SET dirty = 0 WHERE id IN (:ids)")
+    suspend fun markSessionsClean(ids: List<String>)
+
+    @Query("SELECT * FROM ai_messages WHERE sessionId = :sessionId ORDER BY seq ASC")
+    suspend fun getMessages(sessionId: String): List<AiMessageEntity>
+
+    @Query("DELETE FROM ai_messages WHERE sessionId = :sessionId")
+    suspend fun deleteMessagesForSession(sessionId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<AiMessageEntity>)
+
+    @Query("DELETE FROM ai_chunks WHERE sessionId = :sessionId")
+    suspend fun deleteChunksForSession(sessionId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChunks(chunks: List<AiChunkEntity>)
+
+    @Query("SELECT * FROM ai_chunks")
+    suspend fun getAllChunks(): List<AiChunkEntity>
+
+    @Query("SELECT * FROM ai_chunks WHERE sessionId = :sessionId ORDER BY turnIdx ASC")
+    suspend fun getChunksForSession(sessionId: String): List<AiChunkEntity>
+
+    @Transaction
+    suspend fun replaceSessionWithMessagesAndChunks(
+        session: AiSessionEntity,
+        messages: List<AiMessageEntity>,
+        chunks: List<AiChunkEntity>
+    ) {
+        upsertSession(session)
+        deleteMessagesForSession(session.id)
+        if (session.deletedAt == null && messages.isNotEmpty()) {
+            insertMessages(messages)
+        }
+        deleteChunksForSession(session.id)
+        if (session.deletedAt == null && chunks.isNotEmpty()) {
+            insertChunks(chunks)
+        }
+    }
+
+    @Query("SELECT * FROM user_memory_state WHERE id = 1")
+    fun observeUserMemory(): Flow<UserMemoryStateEntity?>
+
+    @Query("SELECT * FROM user_memory_state WHERE id = 1")
+    suspend fun getUserMemory(): UserMemoryStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveUserMemory(state: UserMemoryStateEntity)
+
+    @Query("UPDATE user_memory_state SET dirty = 0 WHERE id = 1")
+    suspend fun markUserMemoryClean()
+
+    @Query("SELECT * FROM user_memory_snapshots ORDER BY version DESC LIMIT 30")
+    fun observeMemorySnapshots(): Flow<List<UserMemorySnapshotEntity>>
+
+    @Query("SELECT * FROM user_memory_snapshots ORDER BY version DESC LIMIT 30")
+    suspend fun getMemorySnapshots(): List<UserMemorySnapshotEntity>
+
+    @Query("SELECT * FROM user_memory_snapshots WHERE version = :version LIMIT 1")
+    suspend fun getMemorySnapshot(version: Int): UserMemorySnapshotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMemorySnapshot(snapshot: UserMemorySnapshotEntity)
+
+    @Query("DELETE FROM user_memory_snapshots WHERE version NOT IN (SELECT version FROM user_memory_snapshots ORDER BY version DESC LIMIT 30)")
+    suspend fun pruneMemorySnapshots()
+}
+
 @Database(
     entities = [
         PendingEntryEntity::class,
         AccountCacheEntity::class,
         SyncedTxEntity::class,
-        SnapshotCacheEntity::class
+        SnapshotCacheEntity::class,
+        AiSessionEntity::class,
+        AiMessageEntity::class,
+        AiChunkEntity::class,
+        UserMemoryStateEntity::class,
+        UserMemorySnapshotEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -173,6 +335,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun accountCacheDao(): AccountCacheDao
     abstract fun syncedTxDao(): SyncedTxDao
     abstract fun snapshotCacheDao(): SnapshotCacheDao
+    abstract fun aiMemoryDao(): AiMemoryDao
 
     companion object {
         @Volatile
@@ -193,6 +356,91 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_sessions` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `sessionDate` TEXT NOT NULL,
+                        `turnCount` INTEGER NOT NULL,
+                        `memoryDistilledAt` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deletedAt` INTEGER,
+                        `dirty` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_sessions_updatedAt` ON `ai_sessions` (`updatedAt`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_messages` (
+                        `id` TEXT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `seq` INTEGER NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `reasoning` TEXT,
+                        `modelUsed` TEXT,
+                        `docNamesJson` TEXT NOT NULL,
+                        `imageCount` INTEGER NOT NULL,
+                        `draftsJson` TEXT NOT NULL,
+                        `citationsJson` TEXT NOT NULL,
+                        `isError` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_messages_sessionId_seq` ON `ai_messages` (`sessionId`, `seq`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_chunks` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `turnIdx` INTEGER NOT NULL,
+                        `heading` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `headingTokens` TEXT NOT NULL,
+                        `bodyTokens` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_chunks_sessionId` ON `ai_chunks` (`sessionId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `user_memory_state` (
+                        `id` INTEGER NOT NULL,
+                        `version` INTEGER NOT NULL,
+                        `sectionsJson` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `dirty` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `user_memory_snapshots` (
+                        `version` INTEGER NOT NULL,
+                        `sectionsJson` TEXT NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`version`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -200,7 +448,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "personal10k.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

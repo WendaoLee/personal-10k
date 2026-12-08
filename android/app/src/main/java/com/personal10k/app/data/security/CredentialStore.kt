@@ -191,6 +191,12 @@ class CredentialStore(context: Context) {
         uiPrefs.edit().putString(KEY_SELECTED_PERIOD, key.ifBlank { "LIVE" }).apply()
     }
 
+    fun getAiMemorySyncSince(): Long = uiPrefs.getLong(KEY_AI_MEMORY_SYNC_SINCE, 0L)
+
+    fun setAiMemorySyncSince(ms: Long) {
+        uiPrefs.edit().putLong(KEY_AI_MEMORY_SYNC_SINCE, ms).apply()
+    }
+
     companion object {
         private const val SECURE_FILE = "p10k_secure_creds"
         private const val KEY_SERVER_URL = "server_url"
@@ -210,5 +216,6 @@ class CredentialStore(context: Context) {
         private const val KEY_AI_CHAT_MODEL = "ai_chat_model"
         private const val KEY_AI_REASONER_MODEL = "ai_reasoner_model"
         private const val KEY_AI_TTS_VOICE = "ai_tts_voice"
+        private const val KEY_AI_MEMORY_SYNC_SINCE = "ai_memory_sync_since_ms"
     }
 }

@@ -206,6 +206,13 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val accountOrder by vm.accountOrder.collectAsState()
     val isMutating by vm.isMutating.collectAsState()
     val aiConfig by vm.aiConfig.collectAsState()
+    val activeAiSessionId by vm.activeAiSessionId.collectAsState()
+    val aiSessions by vm.aiSessions.collectAsState()
+    val aiSearchHits by vm.aiSearchHits.collectAsState()
+    val userMemory by vm.userMemory.collectAsState()
+    val userMemorySnapshots by vm.userMemorySnapshots.collectAsState()
+    val distillingSessionId by vm.distillingSessionId.collectAsState()
+    val isSyncingAiMemory by vm.isSyncingAiMemory.collectAsState()
     val aiMessages by vm.aiMessages.collectAsState()
     val aiPendingImages by vm.aiPendingImages.collectAsState()
     val aiPendingDocs by vm.aiPendingDocs.collectAsState()
@@ -257,6 +264,13 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
         Box(modifier = Modifier.fillMaxSize()) {
             AiChatScreen(
                 aiConfig = aiConfig,
+                activeSessionId = activeAiSessionId,
+                sessions = aiSessions,
+                searchHits = aiSearchHits,
+                userMemory = userMemory,
+                memorySnapshots = userMemorySnapshots,
+                distillingSessionId = distillingSessionId,
+                isSyncingMemory = isSyncingAiMemory,
                 messages = aiMessages,
                 pendingImages = aiPendingImages,
                 pendingDocs = aiPendingDocs,
@@ -292,7 +306,16 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 onDismissDraft = vm::dismissAiDraft,
                 onCommitDraft = vm::commitAiDraft,
                 onCommitAllDrafts = vm::commitAllAiDrafts,
-                onClearChat = vm::clearAiChat,
+                onNewChat = vm::startNewAiChat,
+                onOpenSession = vm::openAiSession,
+                onDistillSession = vm::distillAiSession,
+                onDeleteSession = vm::deleteAiSession,
+                onSearchHistory = vm::searchAiHistory,
+                onAddManualMemory = vm::addManualMemory,
+                onRemoveManualMemory = vm::removeManualMemory,
+                onRollbackMemory = vm::rollbackUserMemory,
+                onSyncMemoryNow = { vm.syncAiMemoryNow(silent = false) },
+                onBuildExportText = vm::buildAiMemoryExportText,
                 onBack = { showAiScreen = false }
             )
             SnackbarHost(

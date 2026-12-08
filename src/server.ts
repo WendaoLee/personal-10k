@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { exportAiMemoryForLinger, syncAiMemory, type AiMemorySyncRequest } from "./aiMemory";
 import {
   authenticateRequest,
   checkRateLimit,
@@ -57,6 +58,119 @@ const HOST = (process.env.HOST || "127.0.0.1").trim();
 const PORT = Number(process.env.PORT || 4318);
 const PUBLIC_DIR = path.join(PROJECT_ROOT, "public");
 const APP_VERSION = "0.3.0";
+const SYNC_SCRIPT_PATH = path.join(PROJECT_ROOT, "scripts", "sync-ledger.ps1");
+const SYNC_CONFIG_PATH = path.join(PROJECT_ROOT, "backups", "sync.config.json");
+const SYNC_LOG_PATH = path.join(PROJECT_ROOT, "backups", "sync.log");
+
+let localSyncInFlight = false;
+
+function readLocalSyncStatus(req?: Request): {
+  enabled: boolean;
+  remoteHost: string | null;
+  lastSyncAt: string | null;
+  lastPushAt: string | null;
+  syncing: boolean;
+} {
+  const reqHostOk = !req || isLoopbackHost(new URL(req.url).hostname);
+  if (!isLoopbackHost(HOST) || !reqHostOk || process.platform !== "win32") {
+    return { enabled: false, remoteHost: null, lastSyncAt: null, lastPushAt: null, syncing: false };
+  }
+  if (!fs.existsSync(SYNC_SCRIPT_PATH) || !fs.existsSync(SYNC_CONFIG_PATH)) {
+    return { enabled: false, remoteHost: null, lastSyncAt: null, lastPushAt: null, syncing: false };
+  }
+  try {
+    const cfg = JSON.parse(fs.readFileSync(SYNC_CONFIG_PATH, "utf8")) as { remoteHost?: string };
+    const remoteHost = (cfg.remoteHost || "").trim();
+    if (!remoteHost) return { enabled: false, remoteHost: null, lastSyncAt: null, lastPushAt: null, syncing: false };
+
+    let lastSyncAt: string | null = null;
+    let lastPushAt: string | null = null;
+    if (fs.existsSync(SYNC_LOG_PATH)) {
+      const lines = fs.readFileSync(SYNC_LOG_PATH, "utf8").split(/\r?\n/).reverse();
+      const pullHit = lines.find((l) => l.includes("Local ledger synchronized cleanly"));
+      const pullM = pullHit?.match(/^\[([^\]]+)\]/);
+      if (pullM) lastSyncAt = pullM[1];
+      const pushHit = lines.find((l) => l.includes("Successfully pushed verified local ledger"));
+      const pushM = pushHit?.match(/^\[([^\]]+)\]/);
+      if (pushM) lastPushAt = pushM[1];
+    }
+    return { enabled: true, remoteHost, lastSyncAt, lastPushAt, syncing: localSyncInFlight };
+  } catch {
+    return { enabled: false, remoteHost: null, lastSyncAt: null, lastPushAt: null, syncing: false };
+  }
+}
+
+async function runLocalSyncScript(mode: "pull" | "push"): Promise<{
+  ok: boolean;
+  error?: string;
+  remoteHost?: string;
+  syncedAt?: string;
+  pushedAt?: string;
+  backupName?: string;
+  txs?: number;
+  accounts?: number;
+  changed?: boolean;
+}> {
+  const status = readLocalSyncStatus();
+  if (!status.enabled || !status.remoteHost) {
+    return { ok: false, error: "仅支持在本地客户端模式下同步线上账本" };
+  }
+  if (localSyncInFlight) {
+    return { ok: false, error: "正在同步中，请稍候" };
+  }
+  localSyncInFlight = true;
+  try {
+    return await withBookLock("real", async () => {
+      const pwshExe = Bun.which("pwsh");
+      const shellExe = pwshExe || "powershell";
+      const childEnv: Record<string, string | undefined> = { ...process.env };
+      if (!pwshExe) {
+        delete childEnv.PSModulePath;
+      }
+      const proc = Bun.spawn(
+        [shellExe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SYNC_SCRIPT_PATH, "-Mode", mode],
+        { cwd: PROJECT_ROOT, env: childEnv, stdout: "pipe", stderr: "pipe" }
+      );
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited
+      ]);
+      const combined = `${stdout}\n${stderr}`.trim();
+      if (exitCode !== 0) {
+        const errLines = combined.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const alertLine =
+          errLines.find((l) => l.includes("[ALERT]") || l.includes("[ERROR]") || l.includes("失败") || l.includes("ERROR")) ||
+          stderr.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+        const errMsg = alertLine?.replace(/^\[[^\]]+\]\s*\[[^\]]+\]\s*/, "") || `同步失败 (exit=${exitCode})`;
+        console.error(`[local-sync] ${mode} failed (exit=${exitCode}):\n${combined}`);
+        return { ok: false, error: errMsg };
+      }
+      const nextStatus = readLocalSyncStatus();
+      if (mode === "push") {
+        const bakMatch = stdout.match(/remote backup:\s*([^\s)]+)/);
+        return {
+          ok: true,
+          remoteHost: status.remoteHost!,
+          pushedAt: nextStatus.lastPushAt || new Date().toISOString().slice(0, 19).replace("T", " "),
+          backupName: bakMatch ? bakMatch[1] : undefined
+        };
+      }
+      const statMatch = stdout.match(/txs=(\d+),\s*accounts=(\d+)/);
+      const changed = stdout.includes("changed=True") || !stdout.includes("Remote verified unchanged");
+      return {
+        ok: true,
+        remoteHost: status.remoteHost!,
+        syncedAt: nextStatus.lastSyncAt || new Date().toISOString().slice(0, 19).replace("T", " "),
+        txs: statMatch ? Number(statMatch[1]) : undefined,
+        accounts: statMatch ? Number(statMatch[2]) : undefined,
+        changed
+      };
+    });
+  } finally {
+    localSyncInFlight = false;
+  }
+}
 
 if (process.env.P10K_REQUIRE_AUTH === "1" && !isAuthEnabled()) {
   console.error("[FATAL] P10K_REQUIRE_AUTH=1 is set, but P10K_PASSWORD is empty. Refusing to start unprotected.");
@@ -82,6 +196,7 @@ await getWasm();
 const server = Bun.serve({
   hostname: HOST,
   port: PORT,
+  idleTimeout: 120,
   async fetch(req) {
     const url = new URL(req.url);
     const pathname = url.pathname;
@@ -205,6 +320,16 @@ const server = Bun.serve({
         return json({ ok: true, ...res });
       }
 
+      if (req.method === "POST" && pathname === "/api/ai-memory/sync") {
+        const body = (await req.json().catch(() => ({}))) as AiMemorySyncRequest;
+        const res = syncAiMemory(body, book);
+        return json(res);
+      }
+
+      if (req.method === "GET" && pathname === "/api/ai-memory/export") {
+        return json(exportAiMemoryForLinger(book));
+      }
+
       if (req.method === "GET" && pathname === "/api/periods") {
         return json({ ok: true, ...loadPeriodsState(book) });
       }
@@ -252,6 +377,38 @@ const server = Bun.serve({
         if (!body.id && !body.clientId) return json({ ok: false, error: "缺少流水 ID" }, 400);
         const res = await deleteTransaction({ id: body.id || "", clientId: body.clientId, periodKey: body.period }, book);
         return json(res, res.ok ? 200 : 400);
+      }
+
+      if (req.method === "GET" && pathname === "/api/local-sync/status") {
+        return json({ ok: true, ...readLocalSyncStatus(req) });
+      }
+
+      if (req.method === "POST" && pathname === "/api/local-sync/pull") {
+        const st = readLocalSyncStatus(req);
+        if (!st.enabled) {
+          return json({ ok: false, error: "仅支持在本地客户端模式下同步线上账本" }, 403);
+        }
+        if (st.syncing) {
+          return json({ ok: false, error: "正在同步中，请稍候" }, 409);
+        }
+        const res = await runLocalSyncScript("pull");
+        return json(res, res.ok ? 200 : 500);
+      }
+
+      if (req.method === "POST" && pathname === "/api/local-sync/push") {
+        const st = readLocalSyncStatus(req);
+        if (!st.enabled) {
+          return json({ ok: false, error: "仅支持在本地客户端模式下推送账本" }, 403);
+        }
+        if (st.syncing) {
+          return json({ ok: false, error: "正在同步中，请稍候" }, 409);
+        }
+        const body = (await req.json().catch(() => ({}))) as { confirm?: boolean };
+        if (body.confirm !== true) {
+          return json({ ok: false, error: "请先勾选二次确认后再推送覆盖线上账本" }, 400);
+        }
+        const res = await runLocalSyncScript("push");
+        return json(res, res.ok ? 200 : 500);
       }
 
       // Desktop 10-K report & ledger APIs

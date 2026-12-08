@@ -489,6 +489,7 @@
   <div class="sticky-dock" id="stickyDock">
     <div class="dock-crumbs" id="dockCrumbs"></div>
     <div class="dock-sep"></div>
+    <button class="pill-btn" id="dockLocalSyncBtn" style="display:none;" title="从线上服务器拉取最新账本">同步线上</button>
     <button class="pill-btn" id="dockTermBtn" title="一键切换标准财报术语与生活白话">标准术语</button>
     <button class="pill-btn" id="dockGlossaryBtn">对照表</button>
     <button class="pill-btn" id="dockViewBtn"><span id="dockViewText">10-K · 千元</span><span class="caret">&#9662;</span></button>
@@ -543,6 +544,7 @@
         <span class="brand-status" id="brandStatus"><span class="status-dot"></span><span id="brandStatusText">...</span></span>
       </div>
       <div class="top-actions">
+        <button class="pill-btn" id="topLocalSyncBtn" style="display:none;" title="从线上服务器拉取最新账本">同步线上</button>
         <button class="pill-btn" id="topPeriodBtn" title="切换报告账期与主动结算冻结"><span id="topPeriodText">账期 · 结算</span><span class="caret">&#9662;</span></button>
         <button class="pill-btn" id="topTermBtn" title="一键切换标准财报术语与生活白话">标准术语</button>
         <button class="pill-btn" id="topGlossaryBtn">对照表</button>
@@ -663,6 +665,22 @@
         </div>
       </div>
       <div class="modal-body" id="pairBody"></div>
+    </section>
+  </div>
+
+  <!-- Local Client <-> Remote Server Sync Modal (loopback only) -->
+  <div class="modal-backdrop" id="localSyncModal" aria-hidden="true">
+    <section class="float-sheet depth-1 modal-sheet compact" role="dialog" aria-modal="true" aria-label="本地与线上账本同步">
+      <div class="sheet-bar">
+        <div class="sheet-title-group">
+          <span class="level-label">SYNC</span>
+          <span class="sheet-title">本地 &harr; 线上同步</span>
+        </div>
+        <div class="sheet-controls">
+          <button class="close-btn" id="btnCloseLocalSync" aria-label="关闭">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body" id="localSyncBody"></div>
     </section>
   </div>
 
@@ -859,7 +877,7 @@
     el.classList.toggle("err", isErr);
     el.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    toastTimer = setTimeout(() => el.classList.remove("show"), isErr ? 5200 : 2800);
   }
 
   function pulseAmbient() {
@@ -2528,7 +2546,7 @@
       }
       authState.authenticated = true;
       hideAuthGate();
-      await refreshReport();
+      await Promise.all([refreshReport(), probeLocalSync()]);
     } catch (err) {
       document.getElementById("authErrMsg").textContent = "网络错误，请重试";
     } finally {
@@ -2537,7 +2555,7 @@
   });
 
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape") { pop.classList.remove("open"); closeGlossary(); closePairModal(); closePeriodModal(); }
+    if (e.key === "Escape") { pop.classList.remove("open"); closeGlossary(); closePairModal(); closePeriodModal(); closeLocalSyncModal(); }
   });
 
   pop.querySelectorAll("button[data-book]").forEach(b => b.addEventListener("click", async () => {
@@ -2634,6 +2652,173 @@
     if (!show && pop.classList.contains("from-dock")) pop.classList.remove("open");
   }, { passive: true });
 
+  let localSyncState = { enabled: false, remoteHost: null, lastSyncAt: null, lastPushAt: null, syncing: false, activeOp: null };
+  const localSyncModal = document.getElementById("localSyncModal");
+
+  function closeLocalSyncModal() {
+    localSyncModal.classList.remove("open");
+    localSyncModal.setAttribute("aria-hidden", "true");
+  }
+
+  function renderLocalSyncButtons() {
+    const btns = [document.getElementById("topLocalSyncBtn"), document.getElementById("dockLocalSyncBtn")].filter(Boolean);
+    const tip = localSyncState.remoteHost
+      ? `本地与 ${localSyncState.remoteHost} 双向同步${localSyncState.lastSyncAt ? `（上次拉取：${localSyncState.lastSyncAt}）` : ""}`
+      : "本地与线上服务器同步";
+    btns.forEach(btn => {
+      btn.style.display = localSyncState.enabled ? "" : "none";
+      btn.disabled = !!localSyncState.syncing;
+      btn.textContent = localSyncState.syncing
+        ? (localSyncState.activeOp === "push" ? "推送中..." : "拉取中...")
+        : "同步线上";
+      btn.title = tip;
+    });
+    if (localSyncModal.classList.contains("open")) {
+      renderLocalSyncModalBody();
+    }
+  }
+
+  function renderLocalSyncModalBody() {
+    const body = document.getElementById("localSyncBody");
+    if (!body) return;
+    const busy = !!localSyncState.syncing;
+    const localTxCnt = state.report && state.book === "real" && typeof state.report.txCount === "number"
+      ? `${state.report.txCount} 笔流水`
+      : "真实账本 (ledger/)";
+    body.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div style="padding:10px 12px;border-radius:10px;background:var(--well);font-size:12px;color:var(--ink-2);display:flex;flex-direction:column;gap:4px;">
+          <div>远端主机：<strong style="color:var(--ink);font-family:var(--mono);">${esc(localSyncState.remoteHost || "-")}</strong> · 本地：${esc(localTxCnt)}</div>
+          <div>上次拉取：<span style="font-family:var(--mono);">${esc(localSyncState.lastSyncAt || "尚未记录")}</span></div>
+          <div>上次推送：<span style="font-family:var(--mono);">${esc(localSyncState.lastPushAt || "尚未记录")}</span></div>
+        </div>
+
+        <div style="padding:12px 14px;border:1px solid var(--border);border-radius:12px;display:flex;flex-direction:column;gap:9px;">
+          <div style="font-size:13px;font-weight:600;color:var(--ink);">从线上拉取最新（推荐）</div>
+          <div style="font-size:12px;color:var(--ink-2);line-height:1.5;">把手机 App 和公网网页的最新流水拉到本地，自动做复式平账校验、防勒索检测并保存本地快照。</div>
+          <button class="primary-btn" id="btnDoLocalPull" ${busy ? "disabled" : ""} style="height:34px;">
+            ${busy && localSyncState.activeOp === "pull" ? "正在从线上拉取..." : "拉取线上到本地"}
+          </button>
+        </div>
+
+        <div style="padding:12px 14px;border:1px solid color-mix(in srgb, var(--stop-ink) 30%, var(--border));border-radius:12px;display:flex;flex-direction:column;gap:9px;">
+          <div style="font-size:13px;font-weight:600;color:var(--stop-ink);">将本地推送覆盖到线上（谨慎）</div>
+          <div style="font-size:12px;color:var(--ink-2);line-height:1.5;">会用本机 <code style="font-family:var(--mono);">ledger/</code> 整目录覆盖线上服务器（覆盖前远端会自动留一份 <code style="font-family:var(--mono);">pre-push-*.tar.gz</code> 备份）。如果手机端刚记了账，请先拉取。</div>
+          <label style="display:flex;align-items:flex-start;gap:7px;font-size:12px;color:var(--ink);cursor:pointer;">
+            <input type="checkbox" id="chkConfirmLocalPush" ${busy ? "disabled" : ""} style="margin-top:2px;">
+            <span>我确认线上没有未拉取的新流水，同意用本地账本覆盖线上</span>
+          </label>
+          <button class="pill-btn" id="btnDoLocalPush" disabled style="height:34px;justify-content:center;color:var(--stop-ink);border-color:color-mix(in srgb, var(--stop-ink) 45%, var(--border));font-weight:600;">
+            ${busy && localSyncState.activeOp === "push" ? "正在校验并推送至线上..." : "推送本地覆盖线上"}
+          </button>
+        </div>
+      </div>
+    `;
+
+    const pullBtn = document.getElementById("btnDoLocalPull");
+    const chk = document.getElementById("chkConfirmLocalPush");
+    const pushBtn = document.getElementById("btnDoLocalPush");
+
+    if (pullBtn) pullBtn.addEventListener("click", triggerLocalSyncPull);
+    if (chk && pushBtn) {
+      chk.addEventListener("change", () => {
+        pushBtn.disabled = busy || !chk.checked;
+      });
+      pushBtn.addEventListener("click", () => {
+        if (!chk.checked) return;
+        triggerLocalSyncPush();
+      });
+    }
+  }
+
+  function openLocalSyncModal() {
+    if (!localSyncState.enabled) return;
+    localSyncModal.classList.add("open");
+    localSyncModal.setAttribute("aria-hidden", "false");
+    renderLocalSyncModalBody();
+    probeLocalSync();
+  }
+
+  async function probeLocalSync() {
+    try {
+      const res = await fetch("/api/local-sync/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      localSyncState = {
+        ...localSyncState,
+        enabled: !!data.enabled,
+        remoteHost: data.remoteHost || null,
+        lastSyncAt: data.lastSyncAt || null,
+        lastPushAt: data.lastPushAt || null,
+        syncing: !!data.syncing
+      };
+      renderLocalSyncButtons();
+    } catch {}
+  }
+
+  async function triggerLocalSyncPull() {
+    if (!localSyncState.enabled || localSyncState.syncing) return;
+    localSyncState.syncing = true;
+    localSyncState.activeOp = "pull";
+    renderLocalSyncButtons();
+    try {
+      const res = await api("/api/local-sync/pull", { method: "POST" });
+      if (!res.ok) {
+        toast(res.error || "同步线上账本失败", true);
+        return;
+      }
+      localSyncState.lastSyncAt = res.syncedAt || localSyncState.lastSyncAt;
+      await refreshReport();
+      pulseAmbient();
+      const countInfo = typeof res.txs === "number" ? `（${res.txs} 笔流水）` : "";
+      toast(res.changed === false ? `线上账本无新增变更，本地已是最新${countInfo}` : `已从线上同步最新账本${countInfo}`);
+      closeLocalSyncModal();
+    } catch (e) {
+      if (String(e.message) !== "UNAUTHORIZED") {
+        toast(e.message || "同步线上账本失败", true);
+      }
+    } finally {
+      localSyncState.syncing = false;
+      localSyncState.activeOp = null;
+      renderLocalSyncButtons();
+    }
+  }
+
+  async function triggerLocalSyncPush() {
+    if (!localSyncState.enabled || localSyncState.syncing) return;
+    localSyncState.syncing = true;
+    localSyncState.activeOp = "push";
+    renderLocalSyncButtons();
+    try {
+      const res = await api("/api/local-sync/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true })
+      });
+      if (!res.ok) {
+        toast(res.error || "推送至线上失败", true);
+        return;
+      }
+      localSyncState.lastPushAt = res.pushedAt || localSyncState.lastPushAt;
+      pulseAmbient();
+      toast(`已推送本地账本至线上${res.backupName ? `（远端备份 ${res.backupName}）` : ""}`);
+      closeLocalSyncModal();
+    } catch (e) {
+      if (String(e.message) !== "UNAUTHORIZED") {
+        toast(e.message || "推送至线上失败", true);
+      }
+    } finally {
+      localSyncState.syncing = false;
+      localSyncState.activeOp = null;
+      renderLocalSyncButtons();
+    }
+  }
+
+  document.getElementById("topLocalSyncBtn").addEventListener("click", openLocalSyncModal);
+  document.getElementById("dockLocalSyncBtn").addEventListener("click", openLocalSyncModal);
+  document.getElementById("btnCloseLocalSync").addEventListener("click", closeLocalSyncModal);
+  localSyncModal.addEventListener("click", e => { if (e.target === localSyncModal) closeLocalSyncModal(); });
+
   async function boot() {
     try {
       const res = await fetch("/api/auth/status");
@@ -2644,7 +2829,7 @@
         return;
       }
     } catch {}
-    await refreshReport();
+    await Promise.all([refreshReport(), probeLocalSync()]);
   }
   boot();
 })();

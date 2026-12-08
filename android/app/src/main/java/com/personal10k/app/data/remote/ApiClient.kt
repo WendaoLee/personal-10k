@@ -245,4 +245,24 @@ class ApiClient {
             parsed.snapshot
         }
     }
+
+    suspend fun syncAiMemory(
+        baseUrl: String,
+        deviceToken: String,
+        payloadJson: org.json.JSONObject,
+        book: String = "real"
+    ): org.json.JSONObject = withContext(Dispatchers.IO) {
+        val url = "${normalizeBaseUrl(baseUrl)}/api/ai-memory/sync?book=$book"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .post(payloadJson.toString().toRequestBody(mediaType))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw UnauthorizedException(extractError(text, "设备凭证已失效或被吊销"))
+            if (!resp.isSuccessful) throw ApiException(extractError(text, "AI 记忆同步失败 (${resp.code})"))
+            org.json.JSONObject(text)
+        }
+    }
 }

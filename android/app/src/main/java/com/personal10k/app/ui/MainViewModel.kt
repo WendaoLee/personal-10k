@@ -8,16 +8,22 @@ import androidx.lifecycle.viewModelScope
 import com.personal10k.app.data.LedgerRepository
 import com.personal10k.app.data.ai.AiChatMessage
 import com.personal10k.app.data.ai.AiDraftEntry
+import com.personal10k.app.data.ai.AiMemoryStore
 import com.personal10k.app.data.ai.AttachedDocument
+import com.personal10k.app.data.ai.ConversationSearchHit
 import com.personal10k.app.data.ai.DeepSeekClient
 import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.ImageEncoder
+import com.personal10k.app.data.ai.UserMemoryBundle
+import com.personal10k.app.data.ai.UserMemoryEngine
 import com.personal10k.app.data.ai.WavAudioPlayer
 import com.personal10k.app.data.ai.WavVoiceRecorder
 import com.personal10k.app.data.local.AccountCacheEntity
+import com.personal10k.app.data.local.AiSessionEntity
 import com.personal10k.app.data.local.AppDatabase
 import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
+import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.remote.ApiClient
 import com.personal10k.app.data.remote.MobileSnapshotDto
 import com.personal10k.app.data.remote.UnauthorizedException
@@ -27,13 +33,14 @@ import com.personal10k.app.data.security.PairedCredentials
 import com.personal10k.app.data.security.ThemeMode
 import com.personal10k.app.data.update.AppReleaseInfo
 import com.personal10k.app.data.update.AppUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +71,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = LedgerRepository(db, api, creds)
     private val updater = AppUpdater()
     private val aiClient = DeepSeekClient()
+    private val aiMemory = AiMemoryStore(db.aiMemoryDao())
     private val voiceRecorder = WavVoiceRecorder()
     private val audioPlayer = WavAudioPlayer()
     private var activeAiJob: Job? = null
@@ -92,8 +100,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiConfig = MutableStateFlow(creds.getAiConfig())
     val aiConfig: StateFlow<AiConfig> = _aiConfig.asStateFlow()
 
+    private val _activeAiSessionId = MutableStateFlow(UUID.randomUUID().toString())
+    val activeAiSessionId: StateFlow<String> = _activeAiSessionId.asStateFlow()
+
     private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val aiMessages: StateFlow<List<AiChatMessage>> = _aiMessages.asStateFlow()
+
+    private val _aiSearchHits = MutableStateFlow<List<ConversationSearchHit>>(emptyList())
+    val aiSearchHits: StateFlow<List<ConversationSearchHit>> = _aiSearchHits.asStateFlow()
+
+    private val _distillingSessionId = MutableStateFlow<String?>(null)
+    val distillingSessionId: StateFlow<String?> = _distillingSessionId.asStateFlow()
+
+    private val _isSyncingAiMemory = MutableStateFlow(false)
+    val isSyncingAiMemory: StateFlow<Boolean> = _isSyncingAiMemory.asStateFlow()
+
+    val aiSessions: StateFlow<List<AiSessionEntity>> = aiMemory.observeSessions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val userMemory: StateFlow<UserMemoryBundle> = aiMemory.observeUserMemory()
+        .map { state ->
+            if (state == null) UserMemoryBundle(0, 0L, UserMemoryEngine.emptySections(), false)
+            else UserMemoryBundle(state.version, state.updatedAt, UserMemoryEngine.parseSectionsJson(state.sectionsJson), state.dirty)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserMemoryBundle(0, 0L, UserMemoryEngine.emptySections(), false))
+
+    val userMemorySnapshots: StateFlow<List<UserMemorySnapshotEntity>> = aiMemory.observeMemorySnapshots()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _aiPendingImages = MutableStateFlow<List<EncodedImage>>(emptyList())
     val aiPendingImages: StateFlow<List<EncodedImage>> = _aiPendingImages.asStateFlow()
@@ -168,10 +201,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     init {
+        restoreLatestAiSession()
         if (_credentials.value != null) {
             syncNow(silent = true)
+            syncAiMemoryNow(silent = true)
         }
         maybeCheckUpdatesSilently()
+    }
+
+    private fun restoreLatestAiSession() {
+        viewModelScope.launch {
+            runCatching {
+                val latest = aiMemory.getLatestActiveSession()
+                if (latest != null && _aiMessages.value.isEmpty()) {
+                    val msgs = aiMemory.loadSessionMessages(latest.id)
+                    if (msgs.isNotEmpty()) {
+                        _activeAiSessionId.value = latest.id
+                        _aiMessages.value = msgs
+                    }
+                }
+            }
+        }
     }
 
     private fun maybeCheckUpdatesSilently() {
@@ -544,6 +594,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val out = repo.syncNow(periodKey = _selectedPeriodKey.value)
                 _lastSyncTime.value = out.serverTime.ifBlank { creds.getLastSyncTime() }
                 _authExpired.value = false
+                syncAiMemoryNow(silent = true)
                 if (!silent || out.rejectedCount > 0) {
                     val msg = buildString {
                         if (out.syncedCount > 0) append("已同步 ${out.syncedCount} 笔记录")
@@ -789,13 +840,216 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearAiChat() {
+    fun startNewAiChat() {
         if (_isAiSending.value) return
         audioPlayer.stop()
         _speakingMessageId.value = null
+        val prevId = _activeAiSessionId.value
+        val prevMsgs = _aiMessages.value
+        val userTurns = prevMsgs.count { it.role == "user" }
+
+        // Auto-distill outgoing session in background if >= 2 turns and DeepSeek is configured
+        if (userTurns >= 2 && _aiConfig.value.isConfigured) {
+            viewModelScope.launch {
+                val existing = aiMemory.getSession(prevId)
+                if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
+                    distillSessionInternal(prevId, manual = false)
+                }
+            }
+        }
+
+        _activeAiSessionId.value = UUID.randomUUID().toString()
         _aiMessages.value = emptyList()
         _aiPendingImages.value = emptyList()
         _aiPendingDocs.value = emptyList()
+    }
+
+    fun openAiSession(sessionId: String) {
+        if (_isAiSending.value) return
+        audioPlayer.stop()
+        _speakingMessageId.value = null
+        viewModelScope.launch {
+            val msgs = aiMemory.loadSessionMessages(sessionId)
+            _activeAiSessionId.value = sessionId
+            _aiMessages.value = msgs
+            _aiPendingImages.value = emptyList()
+            _aiPendingDocs.value = emptyList()
+        }
+    }
+
+    fun deleteAiSession(sessionId: String) {
+        viewModelScope.launch {
+            aiMemory.softDeleteSession(sessionId)
+            if (_activeAiSessionId.value == sessionId) {
+                _activeAiSessionId.value = UUID.randomUUID().toString()
+                _aiMessages.value = emptyList()
+            }
+            _aiSearchHits.value = _aiSearchHits.value.filterNot { it.sessionId == sessionId }
+            _banner.value = UiBanner("已删除该条对话记录")
+            syncAiMemoryNow(silent = true)
+        }
+    }
+
+    fun searchAiHistory(query: String) {
+        viewModelScope.launch {
+            _aiSearchHits.value = aiMemory.searchConversations(query = query, limit = 30)
+        }
+    }
+
+    fun distillAiSession(sessionId: String) {
+        if (_distillingSessionId.value != null) return
+        if (!_aiConfig.value.isConfigured) {
+            _banner.value = UiBanner("请先配置 DeepSeek API Key", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            distillSessionInternal(sessionId, manual = true)
+        }
+    }
+
+    private suspend fun distillSessionInternal(sessionId: String, manual: Boolean) {
+        if (_distillingSessionId.value != null) return
+        val cfg = _aiConfig.value
+        if (!cfg.isConfigured) return
+        val msgs = if (sessionId == _activeAiSessionId.value && _aiMessages.value.isNotEmpty()) {
+            _aiMessages.value
+        } else {
+            aiMemory.loadSessionMessages(sessionId)
+        }
+        if (msgs.none { it.role == "user" }) {
+            if (manual) _banner.value = UiBanner("当前对话暂无可沉淀内容")
+            return
+        }
+        _distillingSessionId.value = sessionId
+        try {
+            val curMem = aiMemory.getUserMemoryBundle()
+            val result = aiClient.distillSessionAndMemory(
+                config = cfg,
+                sessionMessages = msgs,
+                currentMemory = curMem.sections
+            )
+            val now = System.currentTimeMillis()
+            aiMemory.saveActiveSession(
+                sessionId = sessionId,
+                messages = msgs,
+                overrideTitle = result.headline.takeIf { it.isNotBlank() },
+                overrideSummary = result.summary.takeIf { it.isNotBlank() },
+                distilledAt = now
+            )
+
+            // Deterministic Linger `quotedIn` guard: verify ONLY against human user's own utterances!
+            val userSpokenOnly = msgs.filter { it.role == "user" }.joinToString("\n\n") { it.text }
+            val applied = if (result.memoryEdits.isNotEmpty()) {
+                val res = UserMemoryEngine.applyEdits(
+                    current = curMem.sections,
+                    edits = result.memoryEdits,
+                    userSpokenContent = userSpokenOnly,
+                    requireQuote = true
+                )
+                if (res.appliedCount > 0) {
+                    aiMemory.commitUserMemory(
+                        sections = res.sections,
+                        reason = "会话沉淀：${result.headline.ifBlank { "财务对话" }}"
+                    )
+                }
+                res.appliedCount
+            } else 0
+
+            syncAiMemoryNow(silent = true)
+            if (manual) {
+                val msg = if (applied > 0) "已生成梗概并沉淀 $applied 条长期记忆" else "已生成会话主题与梗概"
+                _banner.value = UiBanner(msg)
+            }
+        } catch (e: Exception) {
+            if (manual) {
+                _banner.value = UiBanner("沉淀失败：${e.message}", isError = true)
+            }
+        } finally {
+            _distillingSessionId.value = null
+        }
+    }
+
+    fun addManualMemory(sectionKey: String, text: String) {
+        viewModelScope.launch {
+            val cur = aiMemory.getUserMemoryBundle()
+            UserMemoryEngine.addManualEntry(cur.sections, sectionKey, text)
+                .onSuccess { updated ->
+                    aiMemory.commitUserMemory(updated, reason = "手动新增记忆")
+                    _banner.value = UiBanner("已保存到鲸鲸记忆")
+                    syncAiMemoryNow(silent = true)
+                }
+                .onFailure { err ->
+                    _banner.value = UiBanner(err.message ?: "添加记忆失败", isError = true)
+                }
+        }
+    }
+
+    fun removeManualMemory(sectionKey: String, entryText: String) {
+        viewModelScope.launch {
+            val cur = aiMemory.getUserMemoryBundle()
+            val updated = UserMemoryEngine.removeManualEntry(cur.sections, sectionKey, entryText)
+            aiMemory.commitUserMemory(updated, reason = "手动删除记忆")
+            _banner.value = UiBanner("已移除该条记忆")
+            syncAiMemoryNow(silent = true)
+        }
+    }
+
+    fun rollbackUserMemory(version: Int) {
+        viewModelScope.launch {
+            val rolled = aiMemory.rollbackUserMemory(version)
+            if (rolled != null) {
+                _banner.value = UiBanner("已回滚到记忆版本 v$version")
+                syncAiMemoryNow(silent = true)
+            } else {
+                _banner.value = UiBanner("未找到对应记忆快照", isError = true)
+            }
+        }
+    }
+
+    suspend fun buildAiMemoryExportText(): String = aiMemory.exportForLingerText()
+
+    fun syncAiMemoryNow(silent: Boolean = true) {
+        val cred = _credentials.value ?: return
+        if (_isSyncingAiMemory.value) return
+        viewModelScope.launch {
+            _isSyncingAiMemory.value = true
+            try {
+                val since = creds.getAiMemorySyncSince()
+                val reqJson = aiMemory.buildSyncRequestJson(since)
+                val respJson = api.syncAiMemory(cred.serverUrl, cred.deviceToken, reqJson)
+                val serverTime = aiMemory.applySyncResponseJson(respJson)
+                creds.setAiMemorySyncSince(serverTime)
+                // If active session is empty after fresh install/login, restore newest synced session
+                if (_aiMessages.value.isEmpty()) {
+                    val latest = aiMemory.getLatestActiveSession()
+                    if (latest != null) {
+                        val msgs = aiMemory.loadSessionMessages(latest.id)
+                        if (msgs.isNotEmpty()) {
+                            _activeAiSessionId.value = latest.id
+                            _aiMessages.value = msgs
+                        }
+                    }
+                }
+                if (!silent) {
+                    _banner.value = UiBanner("对话与记忆已同步到服务器")
+                }
+            } catch (e: Exception) {
+                if (!silent) {
+                    _banner.value = UiBanner("记忆同步失败：${e.message}", isError = true)
+                }
+            } finally {
+                _isSyncingAiMemory.value = false
+            }
+        }
+    }
+
+    private fun persistActiveSessionAndSync() {
+        val sid = _activeAiSessionId.value
+        val snapshotMsgs = _aiMessages.value
+        viewModelScope.launch {
+            aiMemory.saveActiveSession(sid, snapshotMsgs)
+            syncAiMemoryNow(silent = true)
+        }
     }
 
     fun sendAiMessage(rawText: String) {
@@ -810,6 +1064,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val docs = _aiPendingDocs.value
         if (text.isEmpty() && images.isEmpty() && docs.isEmpty()) return
 
+        val currentSid = _activeAiSessionId.value
         val historySnapshot = _aiMessages.value
         val displayUserText = text.ifEmpty {
             when {
@@ -839,6 +1094,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob = viewModelScope.launch {
             _isAiSending.value = true
             try {
+                val memPrompt = UserMemoryEngine.renderCompactPromptBlock(aiMemory.getUserMemoryBundle().sections)
                 val res = aiClient.chatStreaming(
                     config = cfg,
                     useThinking = _aiUseReasoner.value,
@@ -851,6 +1107,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     accounts = cachedAccounts.value,
                     syncedTxs = syncedTxs.value,
                     unsynced = unsyncedEntries.value,
+                    userMemoryPrompt = memPrompt,
+                    memoryStore = aiMemory,
+                    currentSessionId = currentSid,
                     onProgress = { reasoning, content, statusNote ->
                         _aiMessages.value = _aiMessages.value.map { m ->
                             if (m.id != assistantMsgId) m
@@ -896,6 +1155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _isAiSending.value = false
                 activeAiJob = null
+                persistActiveSessionAndSync()
             }
         }
     }
@@ -911,6 +1171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (msg.id != msgId) msg
             else msg.copy(drafts = msg.drafts.filterNot { it.id == draftId })
         }
+        persistActiveSessionAndSync()
     }
 
     override fun onCleared() {
@@ -925,6 +1186,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (msg.id != msgId) msg
             else msg.copy(drafts = msg.drafts.map { if (it.id == updated.id) updated else it })
         }
+        persistActiveSessionAndSync()
     }
 
     fun commitAiDraft(msgId: String, draft: AiDraftEntry) {
@@ -976,6 +1238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (m.id != msgId) m
                     else m.copy(drafts = m.drafts.map { if (it.id in committedIds) it.copy(committed = true) else it })
                 }
+                persistActiveSessionAndSync()
                 _banner.value = UiBanner("已批量入账 $count 笔并同步")
                 syncNow(silent = true)
             }
