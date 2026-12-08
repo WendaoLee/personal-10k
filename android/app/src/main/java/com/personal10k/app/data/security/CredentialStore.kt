@@ -110,6 +110,12 @@ class CredentialStore(context: Context) {
         uiPrefs.edit().putString(KEY_LAST_SYNC, iso).apply()
     }
 
+    fun getLastUpdateCheckMs(): Long = uiPrefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+
+    fun setLastUpdateCheckMs(ms: Long) {
+        uiPrefs.edit().putLong(KEY_LAST_UPDATE_CHECK, ms).apply()
+    }
+
     companion object {
         private const val SECURE_FILE = "p10k_secure_creds"
         private const val KEY_SERVER_URL = "server_url"
@@ -120,5 +126,6 @@ class CredentialStore(context: Context) {
         private const val KEY_PLAIN_TERM = "plain_term"
         private const val KEY_MASKED = "masked"
         private const val KEY_LAST_SYNC = "last_sync"
+        private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
     }
 }

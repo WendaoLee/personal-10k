@@ -14,20 +14,39 @@ import com.personal10k.app.data.remote.UnauthorizedException
 import com.personal10k.app.data.security.CredentialStore
 import com.personal10k.app.data.security.PairedCredentials
 import com.personal10k.app.data.security.ThemeMode
+import com.personal10k.app.data.update.AppReleaseInfo
+import com.personal10k.app.data.update.AppUpdater
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class UiBanner(val message: String, val isError: Boolean = false, val id: Long = System.currentTimeMillis())
+
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val release: AppReleaseInfo? = null,
+    val showSheet: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val verifiedFile: File? = null,
+    val statusNote: String? = null,
+    val error: String? = null
+) {
+    val hasUpdate: Boolean get() = release?.isNewer == true
+    val progress: Float get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val creds = CredentialStore(application)
     private val db = AppDatabase.getInstance(application)
     private val api = ApiClient()
     private val repo = LedgerRepository(db, api, creds)
+    private val updater = AppUpdater()
 
     private val _credentials = MutableStateFlow(creds.getCredentials())
     val credentials: StateFlow<PairedCredentials?> = _credentials.asStateFlow()
@@ -59,6 +78,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _banner = MutableStateFlow<UiBanner?>(null)
     val banner: StateFlow<UiBanner?> = _banner.asStateFlow()
 
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     val unsyncedEntries: StateFlow<List<PendingEntryEntity>> = repo.unsyncedEntries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -74,6 +96,115 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         if (_credentials.value != null) {
             syncNow(silent = true)
+        }
+        maybeCheckUpdatesSilently()
+    }
+
+    private fun maybeCheckUpdatesSilently() {
+        val now = System.currentTimeMillis()
+        val cooldownMs = 24L * 3600L * 1000L
+        if (now - creds.getLastUpdateCheckMs() >= cooldownMs) {
+            checkForUpdates(manual = false)
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        if (_updateState.value.checking || _updateState.value.downloading) return
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                checking = true,
+                error = null,
+                statusNote = if (manual) "正在连接 GitHub Releases..." else null
+            )
+            try {
+                val info = updater.checkLatestRelease()
+                creds.setLastUpdateCheckMs(System.currentTimeMillis())
+                _updateState.value = _updateState.value.copy(
+                    checking = false,
+                    release = info,
+                    showSheet = manual && info.isNewer,
+                    statusNote = if (info.isNewer) "发现新版本 v${info.versionName}" else "当前已是最新版本",
+                    error = null
+                )
+                if (manual && !info.isNewer) {
+                    _banner.value = UiBanner("当前已是最新版本 (v${info.versionName})")
+                }
+            } catch (e: Exception) {
+                _updateState.value = _updateState.value.copy(
+                    checking = false,
+                    error = e.message ?: "检查更新失败",
+                    statusNote = null
+                )
+                if (manual) {
+                    _banner.value = UiBanner("检查更新失败：${e.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    fun openUpdateSheet() {
+        val st = _updateState.value
+        if (st.release != null && st.release.isNewer) {
+            _updateState.value = st.copy(showSheet = true, error = null)
+        } else {
+            checkForUpdates(manual = true)
+        }
+    }
+
+    fun dismissUpdateSheet() {
+        if (_updateState.value.downloading) return
+        _updateState.value = _updateState.value.copy(showSheet = false)
+    }
+
+    fun downloadAndInstallUpdate() {
+        val rel = _updateState.value.release ?: return
+        if (_updateState.value.downloading) return
+
+        // If already downloaded & verified, launch installer immediately
+        val existing = _updateState.value.verifiedFile
+        if (existing != null && existing.exists()) {
+            val launched = updater.launchInstaller(getApplication(), existing)
+            if (!launched) {
+                _updateState.value = _updateState.value.copy(
+                    statusNote = "请允许「安装未知应用」权限后再次点击安装"
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                downloading = true,
+                downloadedBytes = 0L,
+                totalBytes = rel.apkSizeBytes,
+                error = null,
+                statusNote = "正在从 GitHub 下载安装包..."
+            )
+            try {
+                val file = updater.downloadAndVerifyApk(getApplication(), rel) { done, total ->
+                    _updateState.value = _updateState.value.copy(
+                        downloadedBytes = done,
+                        totalBytes = total
+                    )
+                }
+                _updateState.value = _updateState.value.copy(
+                    downloading = false,
+                    verifiedFile = file,
+                    statusNote = "SHA-256 校验通过，正在调起安装器"
+                )
+                val launched = updater.launchInstaller(getApplication(), file)
+                if (!launched) {
+                    _updateState.value = _updateState.value.copy(
+                        statusNote = "已打开权限页，请开启「允许来自此来源的应用」后返回点安装"
+                    )
+                }
+            } catch (e: Exception) {
+                _updateState.value = _updateState.value.copy(
+                    downloading = false,
+                    error = e.message ?: "下载或校验失败",
+                    statusNote = null
+                )
+            }
         }
     }
 
@@ -95,21 +226,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = !_plainTerm.value
         _plainTerm.value = next
         creds.setPlainTerm(next)
-        _banner.value = UiBanner(if (next) "已切换：生活白话术语" else "已切换：标准财报术语 (10-K)")
     }
 
     fun setThemeMode(mode: ThemeMode) {
         _themeMode.value = mode
         creds.setThemeMode(mode)
-    }
-
-    fun cycleTheme() {
-        val next = when (_themeMode.value) {
-            ThemeMode.SYSTEM -> ThemeMode.DARK
-            ThemeMode.DARK -> ThemeMode.LIGHT
-            ThemeMode.LIGHT -> ThemeMode.SYSTEM
-        }
-        setThemeMode(next)
     }
 
     fun pairByPassword(serverUrl: String, password: String) {
@@ -176,10 +297,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     payAccount = payAccount
                 )
                 onSaved()
-                _banner.value = UiBanner("已存入本机 SQLite，正在后台同步...")
+                _banner.value = UiBanner("已入账并同步")
                 syncNow(silent = true)
             } catch (e: Exception) {
-                _banner.value = UiBanner("本地保存失败：${e.message}", isError = true)
+                _banner.value = UiBanner("保存失败：${e.message}", isError = true)
             }
         }
     }
@@ -192,20 +313,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val out = repo.syncNow()
                 _lastSyncTime.value = out.serverTime.ifBlank { creds.getLastSyncTime() }
                 _authExpired.value = false
-                if (!silent || out.syncedCount > 0 || out.rejectedCount > 0) {
+                if (!silent || out.rejectedCount > 0) {
                     val msg = buildString {
-                        if (out.syncedCount > 0) append("已同步 ${out.syncedCount} 笔")
+                        if (out.syncedCount > 0) append("已同步 ${out.syncedCount} 笔记录")
                         else append("账本已是最新")
-                        if (out.rejectedCount > 0) append("，${out.rejectedCount} 笔被拒需检查")
+                        if (out.rejectedCount > 0) append("，${out.rejectedCount} 笔校验失败")
                     }
                     _banner.value = UiBanner(msg, isError = out.rejectedCount > 0)
                 }
             } catch (e: UnauthorizedException) {
                 _authExpired.value = true
-                _banner.value = UiBanner("设备凭证已失效或被吊销，请重新扫码绑定（本地数据已保留）", isError = true)
+                _banner.value = UiBanner("设备凭证已失效，请在设置中重新扫码绑定", isError = true)
             } catch (e: Exception) {
                 if (!silent) {
-                    _banner.value = UiBanner("离线或网络不可达，记账仍保存在本机：${e.message}", isError = true)
+                    _banner.value = UiBanner("当前离线，记录已安全存在本机", isError = true)
                 }
             } finally {
                 _isSyncing.value = false
@@ -216,7 +337,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteUnsynced(clientId: String) {
         viewModelScope.launch {
             repo.deleteUnsynced(clientId)
-            _banner.value = UiBanner("已删除本地待同步记录")
+            _banner.value = UiBanner("已删除待同步草稿")
         }
     }
 
@@ -233,7 +354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _credentials.value = null
             _authExpired.value = false
             _lastSyncTime.value = null
-            _banner.value = UiBanner("已清除本机设备凭证")
+            _banner.value = UiBanner("已清除本机凭证")
         }
     }
 

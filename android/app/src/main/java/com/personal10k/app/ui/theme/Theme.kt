@@ -1,7 +1,13 @@
 package com.personal10k.app.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,24 +15,49 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.DirectionsBus
+import androidx.compose.material.icons.rounded.Flight
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalHospital
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -34,7 +65,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.Text
 import com.personal10k.app.data.security.ThemeMode
 import java.text.DecimalFormat
 import java.util.Locale
@@ -45,14 +75,16 @@ data class P10kPalette(
     val isDark: Boolean,
     val canvas: Color,        // iOS System Grouped Background
     val surface: Color,       // iOS Secondary System Grouped Background (Cards)
+    val surfaceAlt: Color,    // Subtle zebra / secondary elevated surface
     val well: Color,          // iOS Tertiary Fill / Segmented track
-    val ink: Color,           // iOS Label
+    val ink: Color,           // iOS Primary Label
     val ink2: Color,          // iOS Secondary Label
     val ink3: Color,          // iOS Tertiary Label
     val border: Color,        // iOS Hairline Separator
     val accent: Color,        // iOS System Blue
     val accentSoft: Color,    // Soft Blue Tint
     val indigo: Color,        // iOS System Indigo
+    val purple: Color,        // iOS System Purple
     val teal: Color,          // iOS System Teal
     val positive: Color,      // iOS System Green
     val negative: Color,      // iOS System Red
@@ -63,16 +95,18 @@ private val AppleLightPalette = P10kPalette(
     isDark = false,
     canvas = Color(0xFFF2F2F7),
     surface = Color(0xFFFFFFFF),
+    surfaceAlt = Color(0xFFF9F9FB),
     well = Color(0xFFE5E5EA),
     ink = Color(0xFF000000),
-    ink2 = Color(0xFF6E6E73),
+    ink2 = Color(0xFF636366),
     ink3 = Color(0xFF8E8E93),
-    border = Color(0xFFDCDCE0),
+    border = Color(0xFFC6C6C8).copy(alpha = 0.55f),
     accent = Color(0xFF007AFF),
-    accentSoft = Color(0xFFEAF3FF),
+    accentSoft = Color(0xFFE8F2FF),
     indigo = Color(0xFF5856D6),
+    purple = Color(0xFFAF52DE),
     teal = Color(0xFF30B0C7),
-    positive = Color(0xFF28A745),
+    positive = Color(0xFF34C759),
     negative = Color(0xFFFF3B30),
     warn = Color(0xFFFF9500)
 )
@@ -81,14 +115,16 @@ private val AppleDarkPalette = P10kPalette(
     isDark = true,
     canvas = Color(0xFF000000),
     surface = Color(0xFF1C1C1E),
+    surfaceAlt = Color(0xFF242426),
     well = Color(0xFF2C2C2E),
     ink = Color(0xFFFFFFFF),
     ink2 = Color(0xFFAEAEB2),
     ink3 = Color(0xFF8E8E93),
     border = Color(0xFF38383A),
     accent = Color(0xFF0A84FF),
-    accentSoft = Color(0xFF142840),
+    accentSoft = Color(0xFF122742),
     indigo = Color(0xFF5E5CE6),
+    purple = Color(0xFFBF5AF2),
     teal = Color(0xFF40C8E0),
     positive = Color(0xFF30D158),
     negative = Color(0xFFFF453A),
@@ -98,25 +134,28 @@ private val AppleDarkPalette = P10kPalette(
 val LocalP10kPalette = staticCompositionLocalOf { AppleLightPalette }
 
 private val AppleTypography = Typography(
-    headlineSmall = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-    titleLarge = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
+    headlineSmall = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
+    titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.45).sp),
     titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.25).sp),
-    bodyMedium = TextStyle(fontSize = 14.5.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.1).sp),
-    bodySmall = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.15).sp),
+    bodySmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.05).sp),
     labelMedium = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.1).sp),
     labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
 )
+
+@Composable
+fun resolveIsDark(themeMode: ThemeMode): Boolean = when (themeMode) {
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+}
 
 @Composable
 fun Personal10KTheme(
     themeMode: ThemeMode,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (themeMode) {
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-    }
+    val isDark = resolveIsDark(themeMode)
     val palette = if (isDark) AppleDarkPalette else AppleLightPalette
     val colorScheme = if (isDark) {
         darkColorScheme(
@@ -158,7 +197,7 @@ fun Personal10KTheme(
 @Composable
 fun AppleCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 18.dp,
     padding: Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -167,16 +206,6 @@ fun AppleCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (!palette.isDark) {
-                    Modifier.shadow(
-                        elevation = 2.dp,
-                        shape = shape,
-                        ambientColor = Color.Black.copy(alpha = 0.05f),
-                        spotColor = Color.Black.copy(alpha = 0.06f)
-                    )
-                } else Modifier
-            )
             .clip(shape)
             .background(palette.surface)
             .padding(padding),
@@ -185,27 +214,47 @@ fun AppleCard(
 }
 
 @Composable
-fun AppleSectionHeader(text: String, modifier: Modifier = Modifier) {
+fun AppleSectionHeader(
+    text: String,
+    trailing: String? = null,
+    modifier: Modifier = Modifier
+) {
     val palette = LocalP10kPalette.current
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        fontWeight = FontWeight.Medium,
-        color = palette.ink2,
-        modifier = modifier.padding(start = 12.dp, bottom = 6.dp, top = 4.dp)
-    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.ink2
+        )
+        if (!trailing.isNullOrBlank()) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.ink3
+            )
+        }
+    }
 }
 
 @Composable
 fun AppleIconBadge(
     icon: ImageVector,
     tintBg: Color,
-    size: Dp = 30.dp
+    size: Dp = 30.dp,
+    cornerRadius: Dp = 8.dp
 ) {
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(tintBg),
         contentAlignment = Alignment.Center
     ) {
@@ -218,6 +267,54 @@ fun AppleIconBadge(
     }
 }
 
+/**
+ * Authentic Cupertino UISwitch (51x31dp capsule, Apple System Green active fill, spring-animated white thumb).
+ */
+@Composable
+fun AppleToggle(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalP10kPalette.current
+    val haptic = LocalHapticFeedback.current
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) palette.positive else if (palette.isDark) Color(0xFF39393D) else Color(0xFFE9E9EA),
+        animationSpec = tween(180),
+        label = "toggleTrack"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 2.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "toggleThumb"
+    )
+
+    Box(
+        modifier = modifier
+            .width(51.dp)
+            .height(31.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(!checked)
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(27.dp)
+                .shadow(2.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.22f))
+                .clip(CircleShape)
+                .background(Color.White)
+        )
+    }
+}
+
 @Composable
 fun AppleSegmentedBar(
     items: List<Pair<String, String>>,
@@ -226,41 +323,82 @@ fun AppleSegmentedBar(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalP10kPalette.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (palette.isDark) palette.well else Color(0xFFE5E5EA).copy(alpha = 0.78f))
-            .padding(3.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFF767680).copy(alpha = 0.12f))
+            .padding(2.5.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         items.forEach { (key, label) ->
             val active = key == selectedKey
-            val pillShape = RoundedCornerShape(9.5.dp)
+            val pillShape = RoundedCornerShape(8.dp)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .then(
                         if (active && !palette.isDark) {
-                            Modifier.shadow(2.dp, pillShape, spotColor = Color.Black.copy(alpha = 0.12f))
+                            Modifier.shadow(1.5.dp, pillShape, spotColor = Color.Black.copy(alpha = 0.14f))
                         } else Modifier
                     )
                     .clip(pillShape)
-                    .background(if (active) palette.surface else Color.Transparent)
-                    .clickable { onSelect(key) }
+                    .background(
+                        when {
+                            active && palette.isDark -> Color(0xFF636366).copy(alpha = 0.55f)
+                            active -> palette.surface
+                            else -> Color.Transparent
+                        }
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        if (!active) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(key)
+                        }
+                    }
                     .padding(vertical = 7.dp, horizontal = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) palette.ink else palette.ink2,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+data class CategoryVisual(val icon: ImageVector, val color: Color)
+
+object CategoryVisuals {
+    fun forAccount(account: String, row: String, palette: P10kPalette): CategoryVisual {
+        return when {
+            row == "X_FOOD" || account.contains("Food") -> CategoryVisual(Icons.Rounded.Restaurant, Color(0xFFFF9500))
+            row == "X_TRANSPORT" || account.contains("Transport") -> CategoryVisual(Icons.Rounded.DirectionsBus, Color(0xFF007AFF))
+            row == "X_HOUSING" || account.contains("Housing") -> CategoryVisual(Icons.Rounded.Home, Color(0xFF5856D6))
+            row == "X_HEALTH" || account.contains("Health") -> CategoryVisual(Icons.Rounded.LocalHospital, Color(0xFFFF3B30))
+            row == "X_GROWTH" || account.contains("Growth") -> CategoryVisual(Icons.Rounded.AutoAwesome, Color(0xFFAF52DE))
+            row == "X_TRAVEL" || account.contains("Travel") -> CategoryVisual(Icons.Rounded.Flight, Color(0xFF30B0C7))
+            row == "X_LIFESTYLE" || account.contains("Lifestyle") -> CategoryVisual(Icons.Rounded.ShoppingBag, Color(0xFFFF2D55))
+            row == "R_SALARY" || account.contains("Salary") -> CategoryVisual(Icons.Rounded.Work, Color(0xFF34C759))
+            row == "R_BONUS" || account.contains("Bonus") -> CategoryVisual(Icons.Rounded.Payments, Color(0xFF30B0C7))
+            row == "R_DIVIDEND" || row == "R_REALIZED" || account.contains("Investment") -> CategoryVisual(Icons.Rounded.ShowChart, Color(0xFF5856D6))
+            row == "A_MMF" -> CategoryVisual(Icons.Rounded.Savings, Color(0xFF34C759))
+            row == "A_CASH" -> CategoryVisual(Icons.Rounded.AccountBalanceWallet, Color(0xFF007AFF))
+            row == "A_INSURANCE" -> CategoryVisual(Icons.Rounded.Shield, Color(0xFF30B0C7))
+            row == "A_EQUITY" -> CategoryVisual(Icons.Rounded.ShowChart, Color(0xFF5856D6))
+            row == "L_CC" || account.contains("CreditCard") -> CategoryVisual(Icons.Rounded.CreditCard, Color(0xFFFF3B30))
+            account.startsWith("Liabilities") -> CategoryVisual(Icons.Rounded.AccountBalance, Color(0xFFFF9500))
+            else -> CategoryVisual(Icons.Rounded.ReceiptLong, palette.ink2)
         }
     }
 }
@@ -278,6 +416,15 @@ object MoneyFmt {
             else -> ""
         }
         return if (withSymbol) "${sign}¥$absStr" else "${sign}$absStr"
+    }
+
+    /** Form 10-K style: negative numbers shown in accounting parentheses (1,234.56) */
+    fun accounting(value: Double, masked: Boolean, withSymbol: Boolean = false): String {
+        if (masked) return MASK
+        if (abs(value) < 0.005) return "—"
+        val absStr = commaFmt.format(abs(value))
+        val prefix = if (withSymbol) "¥" else ""
+        return if (value < 0) "($prefix$absStr)" else "$prefix$absStr"
     }
 
     fun wan(value: Double, masked: Boolean): String {

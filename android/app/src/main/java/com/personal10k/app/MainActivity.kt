@@ -1,18 +1,26 @@
 package com.personal10k.app
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,9 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
@@ -31,14 +37,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,14 +53,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.personal10k.app.data.security.ThemeMode
 import com.personal10k.app.ui.MainViewModel
 import com.personal10k.app.ui.pairing.PairingScreen
 import com.personal10k.app.ui.screens.BriefScreen
@@ -65,6 +70,7 @@ import com.personal10k.app.ui.screens.RecordScreen
 import com.personal10k.app.ui.screens.SettingsScreen
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.Personal10KTheme
+import com.personal10k.app.ui.theme.resolveIsDark
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -74,6 +80,25 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MainViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
+            val isDark = resolveIsDark(themeMode)
+
+            // Keep system status bar & navigation bar icon contrast crisp across light/dark transitions
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
+
             Personal10KTheme(themeMode = themeMode) {
                 Personal10KAppRoot(vm = vm)
             }
@@ -81,7 +106,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class NavTab(val label: String, val icon: ImageVector)
+private data class NavTab(val label: String, val icon: ImageVector, val showDot: Boolean = false)
 
 @Composable
 private fun Personal10KAppRoot(vm: MainViewModel) {
@@ -117,6 +142,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     }
 
     val palette = LocalP10kPalette.current
+    val haptic = LocalHapticFeedback.current
     val unsynced by vm.unsyncedEntries.collectAsState()
     val accounts by vm.cachedAccounts.collectAsState()
     val syncedTxs by vm.syncedTxs.collectAsState()
@@ -127,14 +153,14 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val themeMode by vm.themeMode.collectAsState()
     val plainTerm by vm.plainTerm.collectAsState()
     val masked by vm.masked.collectAsState()
+    val updateState by vm.updateState.collectAsState()
 
-    // Default to Tab 0 (财报 · String Diagram) so the 5-node String Diagram is immediately front and center
     var currentTab by remember { mutableIntStateOf(0) }
     val tabs = listOf(
         NavTab(if (plainTerm) "家底" else "财报", Icons.Rounded.AccountTree),
-        NavTab("记一笔", Icons.Rounded.EditNote),
-        NavTab("流水", Icons.Rounded.ReceiptLong),
-        NavTab("设置", Icons.Rounded.Settings)
+        NavTab("记一笔", Icons.Rounded.AddCircleOutline),
+        NavTab("流水", Icons.Rounded.ReceiptLong, showDot = unsynced.isNotEmpty()),
+        NavTab("设置", Icons.Rounded.Settings, showDot = updateState.hasUpdate || authExpired)
     )
 
     val topTitle = when (currentTab) {
@@ -148,137 +174,159 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
         containerColor = palette.canvas,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Column(
+            // Uncrowded authentic iOS Navigation Header (max 2 subtle trailing controls)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.canvas)
                     .statusBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.brand_avatar),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                        )
-                        Text(
-                            text = topTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = palette.ink
-                        )
+                    Image(
+                        painter = painterResource(id = R.drawable.brand_avatar),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(30.dp).clip(CircleShape)
+                    )
+                    Text(
+                        text = topTitle,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontSize = 24.sp,
+                        color = palette.ink
+                    )
+                    // Subtle live status indicator dot only when attention is useful (error / pending / syncing)
+                    if (authExpired || unsynced.isNotEmpty() || isSyncing) {
                         val dotColor = when {
                             authExpired -> palette.negative
                             isSyncing -> palette.accent
-                            unsynced.isNotEmpty() -> palette.warn
-                            else -> palette.positive
+                            else -> palette.warn
                         }
-                        val statusText = when {
-                            authExpired -> "需重绑"
-                            isSyncing -> "同步中"
-                            unsynced.isNotEmpty() -> "待传 ${unsynced.size}"
-                            else -> "已同步"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(palette.surface)
-                                .clickable { vm.syncNow(silent = false) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                            Text(statusText, style = MaterialTheme.typography.labelSmall, color = palette.ink2)
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(if (plainTerm) palette.accentSoft else palette.surface)
-                                .clickable { vm.togglePlainTerm() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = if (plainTerm) "白话" else "标准",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (plainTerm) palette.accent else palette.ink2,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        IconButton(onClick = vm::toggleMask, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "隐藏或显示金额",
-                                tint = if (masked) palette.accent else palette.ink2,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(onClick = vm::cycleTheme, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = if (themeMode == ThemeMode.DARK) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                contentDescription = "切换外观",
-                                tint = palette.ink2,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                                .clickable { vm.syncNow(silent = false) }
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (plainTerm) palette.accentSoft else palette.surface)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                vm.togglePlainTerm()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (plainTerm) "白话" else "标准",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (plainTerm) palette.accent else palette.ink2,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            vm.toggleMask()
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = "隐藏或显示金额",
+                            tint = if (masked) palette.accent else palette.ink2,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
         },
         bottomBar = {
-            Column {
+            // Sleek Compact Authentic iOS Tab Bar (54dp + system navigation bar inset)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surface.copy(alpha = 0.94f))
+            ) {
                 HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-                NavigationBar(
-                    containerColor = palette.surface.copy(alpha = 0.96f),
-                    tonalElevation = 0.dp
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(54.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    tabs.forEachIndexed { idx, item ->
-                        NavigationBarItem(
-                            selected = currentTab == idx,
-                            onClick = { currentTab = idx },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
-                            label = { Text(item.label, style = MaterialTheme.typography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = palette.accent,
-                                selectedTextColor = palette.accent,
-                                indicatorColor = Color.Transparent,
-                                unselectedIconColor = palette.ink3,
-                                unselectedTextColor = palette.ink3
+                    tabs.forEachIndexed { idx, tab ->
+                        val active = currentTab == idx
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (!active) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        currentTab = idx
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.label,
+                                    tint = if (active) palette.accent else palette.ink3,
+                                    modifier = Modifier.size(23.dp)
+                                )
+                                if (tab.showDot) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.negative)
+                                            .align(Alignment.TopEnd)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tab.label,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) palette.accent else palette.ink3
                             )
-                        )
+                        }
                     }
                 }
             }
         }
     ) { innerPadding ->
-        Box(
+        Crossfade(
+            targetState = currentTab,
+            animationSpec = tween(160),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (currentTab) {
+                .padding(innerPadding),
+            label = "tabSwitch"
+        ) { tab ->
+            when (tab) {
                 0 -> BriefScreen(
                     snapshot = snapshot,
                     accounts = accounts,
@@ -290,6 +338,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 1 -> RecordScreen(
                     accounts = accounts,
                     plainTerm = plainTerm,
+                    masked = masked,
                     onSave = { date, type, payee, memo, amount, cat, pay, onSaved ->
                         vm.recordEntry(date, type, payee, memo, amount, cat, pay, onSaved)
                     }
@@ -312,10 +361,14 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     themeMode = themeMode,
                     plainTerm = plainTerm,
                     masked = masked,
+                    updateState = updateState,
                     onSyncNow = { vm.syncNow(silent = false) },
                     onSetTheme = vm::setThemeMode,
                     onTogglePlainTerm = vm::togglePlainTerm,
                     onToggleMask = vm::toggleMask,
+                    onCheckUpdates = vm::openUpdateSheet,
+                    onDownloadUpdate = vm::downloadAndInstallUpdate,
+                    onDismissUpdateSheet = vm::dismissUpdateSheet,
                     onRePairByQr = vm::pairByQr,
                     onUnbind = vm::unbindDevice,
                     onBuildExportText = vm::buildExportText,

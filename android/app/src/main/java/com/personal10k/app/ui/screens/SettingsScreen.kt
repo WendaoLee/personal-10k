@@ -6,12 +6,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,20 +21,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,19 +60,24 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.personal10k.app.BuildConfig
 import com.personal10k.app.R
 import com.personal10k.app.data.security.PairedCredentials
 import com.personal10k.app.data.security.ThemeMode
+import com.personal10k.app.ui.UpdateUiState
 import com.personal10k.app.ui.pairing.QrScannerDialog
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleIconBadge
 import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.AppleSegmentedBar
+import com.personal10k.app.ui.theme.AppleToggle
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     credentials: PairedCredentials?,
@@ -73,10 +88,14 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     plainTerm: Boolean,
     masked: Boolean,
+    updateState: UpdateUiState,
     onSyncNow: () -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
     onTogglePlainTerm: () -> Unit,
     onToggleMask: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onDismissUpdateSheet: () -> Unit,
     onRePairByQr: (String) -> Unit,
     onUnbind: () -> Unit,
     onBuildExportText: suspend () -> String,
@@ -99,7 +118,7 @@ fun SettingsScreen(
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(content.toByteArray(Charsets.UTF_8))
                     }
-                    onShowMessage("已导出本地 .beancount 备份文件")
+                    onShowMessage("已导出本地 .beancount 备份")
                 }.onFailure { err ->
                     onShowMessage("导出失败：${err.message}")
                 }
@@ -133,16 +152,109 @@ fun SettingsScreen(
         )
     }
 
+    // Native Apple Software Update Bottom Sheet (direct GitHub Releases + SHA-256 verification)
+    if (updateState.showSheet && updateState.release != null) {
+        val rel = updateState.release
+        ModalBottomSheet(
+            onDismissRequest = onDismissUpdateSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.canvas
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.brand_avatar),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(13.dp))
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("发现新版本 v${rel.versionName}", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                        val mb = String.format(Locale.US, "%.2f MB", rel.apkSizeBytes / (1024.0 * 1024.0))
+                        Text(
+                            "当前 v${BuildConfig.VERSION_NAME} → v${rel.versionName} · $mb · GitHub 直连",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.ink2
+                        )
+                    }
+                }
+
+                AppleCard(cornerRadius = 16.dp, padding = 14.dp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = palette.positive, modifier = Modifier.size(16.dp))
+                        Text("下载后强制校验 SHA-256，保留全部本地数据", style = MaterialTheme.typography.labelMedium, color = palette.positive)
+                    }
+                    if (rel.notes.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(rel.notes, style = MaterialTheme.typography.bodySmall, color = palette.ink2)
+                    }
+                }
+
+                if (updateState.downloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { updateState.progress },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                            color = palette.accent,
+                            trackColor = palette.well
+                        )
+                        val doneMb = String.format(Locale.US, "%.2f", updateState.downloadedBytes / (1024.0 * 1024.0))
+                        val totalMb = String.format(Locale.US, "%.2f", updateState.totalBytes / (1024.0 * 1024.0))
+                        Text(
+                            text = "正在下载并实时校验... $doneMb / $totalMb MB (${(updateState.progress * 100).toInt()}%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.ink2
+                        )
+                    }
+                }
+
+                if (!updateState.statusNote.isNullOrBlank() && !updateState.downloading) {
+                    Text(updateState.statusNote, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                }
+                if (!updateState.error.isNullOrBlank()) {
+                    Text(updateState.error, style = MaterialTheme.typography.bodySmall, color = palette.negative)
+                }
+
+                Button(
+                    onClick = onDownloadUpdate,
+                    enabled = !updateState.downloading,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    val label = when {
+                        updateState.downloading -> "下载中..."
+                        updateState.verifiedFile != null -> "立即安装 v${rel.versionName}"
+                        else -> "下载并安装 v${rel.versionName}"
+                    }
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvas)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Apple ID-style Top Profile / Server Card with Blog Avatar
-        AppleCard(cornerRadius = 22.dp, padding = 16.dp) {
+        // Apple ID-style Profile / Server Card
+        AppleCard(cornerRadius = 20.dp, padding = 16.dp) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -151,9 +263,7 @@ fun SettingsScreen(
                     painter = painterResource(id = R.drawable.brand_avatar),
                     contentDescription = "个人头像",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
+                    modifier = Modifier.size(56.dp).clip(CircleShape)
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -184,10 +294,55 @@ fun SettingsScreen(
             }
         }
 
-        // Display & Privacy (iOS Settings Inset Group)
+        // General / Software Update Section
+        Column {
+            AppleSectionHeader("通用")
+            AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !updateState.checking, onClick = onCheckUpdates)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AppleIconBadge(Icons.Rounded.SystemUpdate, Color(0xFF007AFF))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("软件更新", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                        Text(
+                            text = when {
+                                updateState.checking -> "正在检查 GitHub Releases..."
+                                updateState.hasUpdate -> "新版本 v${updateState.release?.versionName} 可用"
+                                else -> "当前 v${BuildConfig.VERSION_NAME} · GitHub 直连校验"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateState.hasUpdate) palette.accent else palette.ink3
+                        )
+                    }
+                    when {
+                        updateState.checking -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        updateState.hasUpdate -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.negative),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("1", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
+                        }
+                        else -> Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+
+        // Display & Privacy
         Column {
             AppleSectionHeader("显示与隐私")
-            AppleCard(cornerRadius = 20.dp, padding = 0.dp) {
+            AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Translate,
                     badgeColor = palette.indigo,
@@ -201,7 +356,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.VisibilityOff,
                     badgeColor = palette.accent,
                     title = "隐私金额遮罩",
-                    subtitle = "隐藏所有金额，仅保留比率与结构",
+                    subtitle = "隐藏所有金额，保留结构与比率",
                     checked = masked,
                     onCheckedChange = { onToggleMask() }
                 )
@@ -228,15 +383,16 @@ fun SettingsScreen(
             }
         }
 
-        // Data Ownership & Security (iOS Settings Inset Group)
+        // Data Ownership & Security
         Column {
             AppleSectionHeader("设备与数据自主")
-            AppleCard(cornerRadius = 20.dp, padding = 0.dp) {
+            AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                 SettingsActionRow(
                     icon = Icons.Rounded.Download,
                     badgeColor = palette.positive,
                     title = "导出本地 .beancount 备份",
-                    subtitle = "Room SQLite 离线账本明文导出",
+                    subtitle = "Room SQLite 离线记录明文导出",
+                    showChevron = true,
                     onClick = { exportLauncher.launch("personal-10k-mobile-${LocalDate.now()}.beancount") }
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
@@ -245,6 +401,7 @@ fun SettingsScreen(
                     badgeColor = palette.teal,
                     title = "重新扫码配对",
                     subtitle = "更换服务器或续期设备令牌",
+                    showChevron = true,
                     onClick = { showScanner = true }
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
@@ -253,6 +410,7 @@ fun SettingsScreen(
                     badgeColor = palette.accent,
                     title = "设备 ID",
                     subtitle = credentials?.deviceId ?: "—",
+                    showChevron = false,
                     onClick = {}
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
@@ -262,6 +420,7 @@ fun SettingsScreen(
                     title = "解除绑定并清除本机凭证",
                     titleColor = palette.negative,
                     subtitle = "保留未同步记录，仅清空 Keystore 令牌",
+                    showChevron = false,
                     onClick = { showUnbindDialog = true }
                 )
             }
@@ -300,7 +459,7 @@ private fun SettingsSwitchRow(
             Text(title, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.ink3)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        AppleToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -311,6 +470,7 @@ private fun SettingsActionRow(
     title: String,
     subtitle: String,
     titleColor: Color? = null,
+    showChevron: Boolean = true,
     onClick: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -326,6 +486,9 @@ private fun SettingsActionRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, color = titleColor ?: palette.ink)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.ink3)
+        }
+        if (showChevron) {
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
         }
     }
 }

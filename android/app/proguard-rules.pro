@@ -14,6 +14,13 @@
 -keepclasseswithmembers class com.personal10k.app.data.remote.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.personal10k.app.data.update.**$$serializer { *; }
+-keepclassmembers class com.personal10k.app.data.update.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.personal10k.app.data.update.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # OkHttp
 -dontwarn okhttp3.**
