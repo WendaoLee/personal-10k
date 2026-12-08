@@ -93,7 +93,9 @@ export function buildTransactionSnippet(
     if (Math.abs(rawAmt) < 0.01) return { ok: false, error: "重估变动额不能为 0" };
     const assetAcc =
       body.type === "mtm_stock"
-        ? "Assets:Broker:Stocks"
+        ? body.category && (body.category.startsWith("Assets:Broker:") || body.category.startsWith("Assets:Invest:"))
+          ? sanitizeAccountName(body.category, "Assets:Broker:Stocks")
+          : "Assets:Broker:Stocks"
         : body.category && body.category.startsWith("Assets:Invest:Insurance")
           ? sanitizeAccountName(body.category, "Assets:Invest:Insurance:WholeLife")
           : "Assets:Invest:Insurance:WholeLife";

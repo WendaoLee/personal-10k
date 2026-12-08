@@ -798,7 +798,7 @@ $transcript
 4. 偿还信用卡/美团月付/招行分期/e招贷 -> type="debt_repay", category=对应负债(Liabilities:*), payAccount=还款资金账户(Assets:*)
 5. 替公司垫付报销 -> type="reimburse_pay", category="", payAccount=支付账户
 6. 收到公司报销打款 -> type="reimburse_get", category="", payAccount=收款账户
-7. 股票或保单市值重估(OCI) -> type="mtm_stock" 或 "mtm_ins", amount可正可负(浮盈为正/浮亏为负), category填对应资产科目, payAccount=""
+7. 股票或保单市值重估(OCI) -> type="mtm_stock" 或 "mtm_ins", category填对应资产科目(如 Assets:Broker:Stocks 或 Assets:Invest:Insurance:WholeLife), payAccount=""。若用户报的是「最新总市值/最新现金价值」，直接把最新市值填在 targetMarketValue 字段（客户端自动用最新市值减当前账面余额算精确差额，绝不重复累加）；仅当用户明确说「今天涨/跌了多少」时填 amount 增量。
 
 工作原则：
 - 询问余额、消费统计、核对账单或查重时，先调用本地查询工具拿到真实数据再回答。
@@ -890,7 +890,8 @@ $staticAccounts$memBlock
                                 put("type", "string")
                                 put("enum", JSONArray(listOf("expense", "income", "transfer", "debt_repay", "reimburse_pay", "reimburse_get", "mtm_stock", "mtm_ins")))
                             })
-                            put("amount", JSONObject().apply { put("type", "number"); put("description", "人民币金额，mtm_stock/mtm_ins 可为负") })
+                            put("amount", JSONObject().apply { put("type", "number"); put("description", "人民币金额（mtm_stock/mtm_ins 若提供 targetMarketValue 可填 0，由客户端自动算差额）") })
+                            put("targetMarketValue", JSONObject().apply { put("type", "number"); put("description", "仅用于 mtm_stock/mtm_ins：用户报出的最新总市值/最新现金价值，客户端会自动减去当前账面余额生成精确变动额") })
                             put("category", JSONObject().apply { put("type", "string"); put("description", "严格匹配科目表中的 Beancount 代码") })
                             put("payAccount", JSONObject().apply { put("type", "string"); put("description", "严格匹配科目表中的资金/信用账户代码") })
                             put("payee", JSONObject().apply { put("type", "string"); put("description", "商户或交易对象") })
@@ -1078,10 +1079,6 @@ $staticAccounts$memBlock
             val rawDate = o.optString("date").trim()
             val date = if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(rawDate)) rawDate else today
             val type = o.optString("type").trim().ifBlank { "expense" }
-            val rawAmt = o.optDouble("amount", 0.0)
-            if (rawAmt.isNaN() || abs(rawAmt) < 0.01) continue
-            val amount = if (type in setOf("mtm_stock", "mtm_ins")) rawAmt else abs(rawAmt)
-
             var cat = o.optString("category").trim()
             var pay = o.optString("payAccount").trim()
             if (validAccs.isNotEmpty()) {
@@ -1098,10 +1095,28 @@ $staticAccounts$memBlock
             }
             if (type == "expense" && cat.isBlank()) cat = defaultExp
             if (type == "income" && cat.isBlank()) cat = defaultInc
+            if (type == "mtm_stock" && cat.isBlank()) cat = "Assets:Broker:Stocks"
+            if (type == "mtm_ins" && cat.isBlank()) cat = "Assets:Invest:Insurance:WholeLife"
             if (type !in setOf("mtm_stock", "mtm_ins") && pay.isBlank()) pay = defaultPay
 
+            var memoOverride: String? = null
+            val rawAmt = if (type in setOf("mtm_stock", "mtm_ins") && o.has("targetMarketValue") && !o.isNull("targetMarketValue")) {
+                val targetMv = o.optDouble("targetMarketValue", Double.NaN)
+                if (!targetMv.isNaN() && targetMv >= 0.0) {
+                    val bookBal = accounts.firstOrNull { it.account == cat }?.balance ?: 0.0
+                    memoOverride = "市值重估至 ¥${String.format(Locale.US, "%.2f", targetMv)}"
+                    Math.round((targetMv - bookBal) * 100.0) / 100.0
+                } else {
+                    o.optDouble("amount", 0.0)
+                }
+            } else {
+                o.optDouble("amount", 0.0)
+            }
+            if (rawAmt.isNaN() || abs(rawAmt) < 0.01) continue
+            val amount = if (type in setOf("mtm_stock", "mtm_ins")) rawAmt else abs(rawAmt)
+
             val payee = o.optString("payee").trim()
-            val memo = o.optString("memo").trim().ifBlank { payee.ifBlank { "AI 识别记账" } }
+            val memo = o.optString("memo").trim().ifBlank { memoOverride ?: payee.ifBlank { "AI 识别记账" } }
 
             val dupSynced = syncedTxs.any { it.date == date && abs(abs(it.amount) - abs(amount)) < 0.01 }
             val dupPending = unsynced.any { it.date == date && abs(abs(it.amount) - abs(amount)) < 0.01 }

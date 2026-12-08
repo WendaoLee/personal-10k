@@ -99,8 +99,8 @@ private val MORE_TYPES = listOf(
     TxTypeSpec("debt_repay", "偿还负债", "还债", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
     TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
     TxTypeSpec("reimburse_get", "应收回款", "报销回款", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
-    TxTypeSpec("mtm_stock", "股票 OCI 重估", "股票浮盈亏", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = false, needsPayAccount = false, allowNegative = true),
-    TxTypeSpec("mtm_ins", "保单 OCI 重估", "保单估值变动", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = false, needsPayAccount = false, allowNegative = true)
+    TxTypeSpec("mtm_stock", "股票市值重估", "股票市值重估", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = true, needsPayAccount = false, allowNegative = true),
+    TxTypeSpec("mtm_ins", "保单市值重估", "保单估值重估", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = true, needsPayAccount = false, allowNegative = true)
 )
 
 private data class PickerAccount(
@@ -160,6 +160,7 @@ fun RecordScreen(
     val haptic = LocalHapticFeedback.current
 
     var selectedType by remember { mutableStateOf(PRIMARY_TYPES[0]) }
+    var mtmByMarketValue by remember { mutableStateOf(true) }
     var date by remember { mutableStateOf(LocalDate.now()) }
     var expr by remember { mutableStateOf("") }
     var payee by remember { mutableStateOf("") }
@@ -192,6 +193,8 @@ fun RecordScreen(
             "income" -> accounts.filter { it.root == "Income" }
             "debt_repay" -> accounts.filter { it.root == "Liabilities" }
             "transfer" -> accounts.filter { it.root == "Assets" && it.row != "A_ACCUM_DEP" }
+            "mtm_stock" -> accounts.filter { it.account.startsWith("Assets:Broker:Stocks") || it.row == "A_EQUITY" }
+            "mtm_ins" -> accounts.filter { it.account.startsWith("Assets:Invest:Insurance") || it.row == "A_INSURANCE" }
             else -> emptyList()
         }.map { PickerAccount(it.account, it.name, cleanDisplayName(it.name), it.row, it.balance) }
 
@@ -205,6 +208,13 @@ fun RecordScreen(
                     PickerAccount("Liabilities:ShortTerm:EZhaoDai", "e招贷", "e招贷", "L_SHORT_DEBT")
                 )
                 "transfer" -> FALLBACK_PAY
+                "mtm_stock" -> listOf(
+                    PickerAccount("Assets:Broker:Stocks", "A股股票持仓", "A股股票持仓", "A_EQUITY", 0.0)
+                )
+                "mtm_ins" -> listOf(
+                    PickerAccount("Assets:Invest:Insurance:WholeLife", "增额终身寿险", "增额终身寿险", "A_INSURANCE", 0.0),
+                    PickerAccount("Assets:Invest:Insurance:Protection", "保本保障型人寿险", "保本保障型人寿险", "A_INSURANCE", 0.0)
+                )
                 else -> FALLBACK_EXPENSE
             }
         }
@@ -229,11 +239,24 @@ fun RecordScreen(
     val activePayObj = payOptions.firstOrNull { it.account == selectedPay } ?: payOptions.first()
     val activeCatObj = categoryOptions.firstOrNull { it.account == selectedCat } ?: categoryOptions.first()
     val evaluated = remember(expr) { evalSimpleExpr(expr) }
-    val canSubmit = evaluated != null && abs(evaluated) >= 0.01 &&
-        (!selectedType.needsCategory || selectedType.code != "transfer" || selectedCat != selectedPay)
+    val isMtmType = selectedType.code == "mtm_stock" || selectedType.code == "mtm_ins"
+    val allowNegativeInput = selectedType.allowNegative && !mtmByMarketValue
+    val currentBookBal = if (isMtmType) (activeCatObj.balance ?: 0.0) else 0.0
+    val effectiveMtmDelta = if (isMtmType && mtmByMarketValue) {
+        evaluated?.takeIf { it >= 0.0 }?.let { Math.round((it - currentBookBal) * 100.0) / 100.0 }
+    } else {
+        evaluated
+    }
+    val canSubmit = if (isMtmType && mtmByMarketValue) {
+        effectiveMtmDelta != null && abs(effectiveMtmDelta) >= 0.01
+    } else {
+        evaluated != null && abs(evaluated) >= 0.01 &&
+            (!selectedType.needsCategory || selectedType.code != "transfer" || selectedCat != selectedPay)
+    }
 
     val amountColor = when {
         selectedType.code == "income" || selectedType.code == "reimburse_get" -> palette.positive
+        isMtmType && mtmByMarketValue -> palette.ink
         selectedType.allowNegative && (evaluated ?: 0.0) >= 0 -> palette.positive
         selectedType.allowNegative && (evaluated ?: 0.0) < 0 -> palette.negative
         selectedType.code == "expense" -> palette.ink
@@ -252,6 +275,7 @@ fun RecordScreen(
         "income" -> "收入"
         "transfer" -> "转入"
         "debt_repay" -> "负债"
+        "mtm_stock", "mtm_ins" -> "标的"
         else -> "分类"
     }
     val payRoleLabel = when (selectedType.code) {
@@ -317,9 +341,10 @@ fun RecordScreen(
             "income" -> "选择收入科目"
             "transfer" -> "选择转入账户"
             "debt_repay" -> "选择还款负债"
+            "mtm_stock", "mtm_ins" -> "选择重估资产"
             else -> if (plainTerm) "选择消费分类" else "选择费用科目"
         }
-        val showBalances = selectedType.code in setOf("transfer", "debt_repay")
+        val showBalances = selectedType.code in setOf("transfer", "debt_repay", "mtm_stock", "mtm_ins")
         ModalBottomSheet(
             onDismissRequest = { showCategorySheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -598,13 +623,20 @@ fun RecordScreen(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (selectedType.allowNegative) {
-                Text(
-                    text = "可按 +/- 切换盈亏方向",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.ink2
+            if (isMtmType) {
+                AppleSegmentedBar(
+                    items = listOf(
+                        "MV" to "按最新市值",
+                        "DELTA" to "按本期涨跌"
+                    ),
+                    selectedKey = if (mtmByMarketValue) "MV" else "DELTA",
+                    onSelect = { k ->
+                        mtmByMarketValue = (k == "MV")
+                        if (mtmByMarketValue && expr.startsWith("-")) expr = expr.removePrefix("-")
+                    },
+                    modifier = Modifier.width(220.dp)
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
             }
 
             val displayFontSize = when {
@@ -625,7 +657,40 @@ fun RecordScreen(
                 textAlign = TextAlign.Center
             )
 
-            if (expr.contains("+") || expr.drop(1).contains("-")) {
+            if (isMtmType) {
+                Spacer(Modifier.height(8.dp))
+                if (mtmByMarketValue) {
+                    val deltaVal = effectiveMtmDelta
+                    val previewText = when {
+                        expr.isBlank() || deltaVal == null -> "当前账面 ${MoneyFmt.amount(currentBookBal, masked = masked)}，直接输入最新总市值"
+                        abs(deltaVal) < 0.01 -> "与当前账面 ${MoneyFmt.amount(currentBookBal, masked = masked)} 一致，无需调整"
+                        else -> "当前账面 ${MoneyFmt.amount(currentBookBal, masked = masked)}  ·  本次浮盈亏 ${MoneyFmt.amount(deltaVal, masked = masked, signed = true)}"
+                    }
+                    val previewColor = when {
+                        expr.isBlank() || deltaVal == null || abs(deltaVal) < 0.01 -> palette.ink2
+                        deltaVal > 0 -> palette.positive
+                        else -> palette.negative
+                    }
+                    Text(
+                        text = previewText,
+                        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                        color = previewColor,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    val afterText = if (evaluated != null) {
+                        "当前账面 ${MoneyFmt.amount(currentBookBal, masked = masked)}  ·  重估后 ${MoneyFmt.amount(currentBookBal + evaluated, masked = masked)}"
+                    } else {
+                        "当前账面 ${MoneyFmt.amount(currentBookBal, masked = masked)}，按 +/- 切换涨跌"
+                    }
+                    Text(
+                        text = afterText,
+                        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                        color = palette.ink2,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else if (expr.contains("+") || expr.drop(1).contains("-")) {
                 evaluated?.let { v ->
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -737,22 +802,31 @@ fun RecordScreen(
 
         // 4. Tactile Haptic Apple Numeric Keypad
         AppleHapticKeypad(
-            allowNegativePrefix = selectedType.allowNegative,
+            allowNegativePrefix = allowNegativeInput,
             canSubmit = canSubmit,
             onKey = { key ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                expr = applyKeypadInput(expr, key, selectedType.allowNegative)
+                expr = applyKeypadInput(expr, key, allowNegativeInput)
             },
             onSubmit = {
-                val finalAmt = evaluated ?: return@AppleHapticKeypad
-                val normalized = if (selectedType.allowNegative) finalAmt else abs(finalAmt)
+                val rawVal = evaluated ?: return@AppleHapticKeypad
+                val normalized = when {
+                    isMtmType && mtmByMarketValue -> effectiveMtmDelta ?: return@AppleHapticKeypad
+                    selectedType.allowNegative -> rawVal
+                    else -> abs(rawVal)
+                }
                 if (abs(normalized) < 0.01) return@AppleHapticKeypad
+                val finalMemo = if (isMtmType && mtmByMarketValue && memo.isBlank()) {
+                    "市值重估至 ¥${String.format(Locale.US, "%.2f", rawVal)}"
+                } else {
+                    memo
+                }
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onSave(
                     date.toString(),
                     selectedType.code,
                     payee,
-                    memo,
+                    finalMemo,
                     normalized,
                     if (selectedType.needsCategory) selectedCat else "",
                     if (selectedType.needsPayAccount) selectedPay else ""
