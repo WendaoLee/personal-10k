@@ -1,9 +1,5 @@
 package com.personal10k.app.ui.components
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ActivityInfo
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,45 +9,33 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -65,32 +49,24 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.personal10k.app.data.remote.MobileDiagramDto
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
 
 /**
- * Full 1:1 Desktop-Fidelity 4-Stage String Diagram (matching public/index.html 1060x272 topology):
- *   - All 6 left input rails (Opening Equity, OCI, OpRev, FinRev, Opening Cash, Opening Non-Cash)
- *   - IS (+ dashed electrical ground-stop for expenses & tax) -> Net Income Fork Dot -> CI & CF
- *   - CI -> NW (EQ) -> BS, CF -> BS (Ending Cash + Investing/Financing)
- *   - Smooth horizontal scroll inside portrait card + One-Tap Landscape Fullscreen with pinch-to-zoom!
+ * Full 1:1 Desktop-Fidelity 4-Stage String Diagram Card.
+ * Icon-only minimalist Apple controls; fullscreen launches dedicated Landscape Activity (zero crash).
  */
 @Composable
 fun StringDiagramCard(
@@ -100,58 +76,36 @@ fun StringDiagramCard(
     masked: Boolean,
     onSelectNode: (String?) -> Unit,
     onOpenFullStatement: (String) -> Unit,
+    onLaunchLandscape: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalP10kPalette.current
     val haptic = LocalHapticFeedback.current
     val active = selectedNode?.takeIf { it != "ALL" }
-    var showFullscreen by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     fun t(std: String, plain: String) = if (plainTerm) plain else std
 
-    if (showFullscreen) {
-        FullscreenLandscapeDiagramDialog(
-            diagram = diagram,
-            selectedNode = active,
-            plainTerm = plainTerm,
-            masked = masked,
-            onSelectNode = onSelectNode,
-            onOpenFullStatement = { node ->
-                showFullscreen = false
-                onOpenFullStatement(node)
-            },
-            onDismiss = { showFullscreen = false }
-        )
-    }
-
     AppleCard(modifier = modifier, cornerRadius = 22.dp, padding = 16.dp) {
-        // Card Header with Landscape Fullscreen trigger
+        // Minimalist Apple Header with crisp Icon-Only Actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "String Diagram",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontSize = 15.5.sp,
-                        color = palette.ink
-                    )
-                    Text(
-                        text = diagram.periodLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.ink3
-                    )
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = "左右滑动查看完整 4 级勾稽链路 · 点节点查主表",
-                    fontSize = 11.sp,
+                    text = "String Diagram",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 15.5.sp,
+                    color = palette.ink
+                )
+                Text(
+                    text = diagram.periodLabel,
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.ink3
                 )
             }
@@ -161,45 +115,34 @@ fun StringDiagramCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (active != null) {
-                    Text(
-                        text = "重置",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.ink2,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectNode(null)
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.accentSoft)
-                        .clickable {
+                    SmallIconPill(
+                        icon = Icons.Rounded.RestartAlt,
+                        contentDescription = "重置节点选择",
+                        highlighted = false,
+                        onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showFullscreen = true
+                            onSelectNode(null)
                         }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.ScreenRotation,
-                        contentDescription = "横屏全展",
-                        tint = palette.accent,
-                        modifier = Modifier.size(14.dp)
                     )
-                    Text(
-                        text = "横屏全展",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.accent
+                    SmallIconPill(
+                        icon = Icons.Rounded.TableChart,
+                        contentDescription = "展开 10-K 报表",
+                        highlighted = true,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenFullStatement(active)
+                        }
                     )
                 }
+                SmallIconPill(
+                    icon = Icons.Rounded.Fullscreen,
+                    contentDescription = "横屏全屏查看",
+                    highlighted = false,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLaunchLandscape()
+                    }
+                )
             }
         }
 
@@ -218,7 +161,7 @@ fun StringDiagramCard(
                     plainTerm = plainTerm,
                     masked = masked,
                     canvasWidth = 840.dp,
-                    canvasHeight = 236.dp,
+                    canvasHeight = 232.dp,
                     onSelectNode = { node ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelectNode(node)
@@ -226,13 +169,13 @@ fun StringDiagramCard(
                 )
             }
 
-            // Subtle right-edge scroll cue fade when more diagram lies to the right
+            // Subtle right-edge fade cue indicating horizontal scrollability
             if (scrollState.value < scrollState.maxValue - 12) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .width(26.dp)
-                        .height(236.dp)
+                        .width(24.dp)
+                        .height(232.dp)
                         .background(
                             Brush.horizontalGradient(
                                 listOf(Color.Transparent, palette.surface.copy(alpha = 0.92f))
@@ -242,190 +185,52 @@ fun StringDiagramCard(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // Clean Legend & Active Action Bar
+        // Minimalist 3-dot legend
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                LegendDot(palette.accent, "上游流入")
-                LegendDot(palette.positive, "下游流出")
-                LegendDot(palette.negative, t("费用与税", "消费流出"))
-            }
-            if (active != null) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenFullStatement(active) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("全屏 10-K 表", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                }
-            }
+            LegendDot(palette.accent, "流入")
+            LegendDot(palette.positive, "流出")
+            LegendDot(palette.negative, t("费用与税", "消费流出"))
         }
     }
 }
 
-/**
- * Dedicated Landscape Fullscreen Dialog with pinch-to-zoom & pan so the entire 1060:272
- * desktop String Diagram fills the phone screen edge-to-edge cleanly.
- */
 @Composable
-private fun FullscreenLandscapeDiagramDialog(
-    diagram: MobileDiagramDto,
-    selectedNode: String?,
-    plainTerm: Boolean,
-    masked: Boolean,
-    onSelectNode: (String?) -> Unit,
-    onOpenFullStatement: (String) -> Unit,
-    onDismiss: () -> Unit
+private fun SmallIconPill(
+    icon: ImageVector,
+    contentDescription: String,
+    highlighted: Boolean,
+    onClick: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-
-    // Temporarily rotate to landscape while fullscreen diagram is open; restore immediately on exit
-    DisposableEffect(Unit) {
-        val activity = context.findActivity()
-        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose {
-            activity?.requestedOrientation = prevOrientation
-        }
-    }
-
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(if (highlighted) palette.accentSoft else palette.canvas)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = palette.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-            ) {
-                // Minimal landscape toolbar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "个人财务报告 · String Diagram",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.ink
-                        )
-                        Text(
-                            text = "${diagram.periodLabel} · 截至 ${diagram.bsDate} · 支持双指缩放与拖动",
-                            fontSize = 11.5.sp,
-                            color = palette.ink3
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (selectedNode != null) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.accentSoft)
-                                    .clickable { onOpenFullStatement(selectedNode) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Rounded.OpenInFull, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
-                                Text("查看 $selectedNode 完整 10-K 表", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
-                            }
-                        }
-                        if (scale != 1f || offsetX != 0f || offsetY != 0f) {
-                            IconButton(
-                                onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(Icons.Rounded.RestartAlt, contentDescription = "重置缩放", tint = palette.ink2)
-                            }
-                        }
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "退出全屏", tint = palette.ink)
-                        }
-                    }
-                }
-
-                // Pinch-zoomable & pannable full String Diagram viewport
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.canvas)
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(0.85f, 2.6f)
-                                scale = nextScale
-                                offsetX = (offsetX + pan.x).coerceIn(-420f, 420f)
-                                offsetY = (offsetY + pan.y).coerceIn(-180f, 180f)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val maxW = maxWidth.coerceAtLeast(680.dp)
-                    val targetW = maxWidth.coerceIn(680.dp, maxW.coerceAtMost(980.dp))
-                    val maxH = (maxHeight - 16.dp).coerceAtLeast(180.dp)
-                    val targetH = (targetW * (272f / 1060f)).coerceIn(180.dp, maxH)
-                    Box(
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offsetX
-                            translationY = offsetY
-                        }
-                    ) {
-                        FullStringDiagramCanvas(
-                            diagram = diagram,
-                            selectedNode = selectedNode,
-                            plainTerm = plainTerm,
-                            masked = masked,
-                            canvasWidth = targetW,
-                            canvasHeight = targetH,
-                            onSelectNode = { node ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectNode(node)
-                            }
-                        )
-                    }
-                }
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (highlighted) palette.accent else palette.ink2,
+            modifier = Modifier.size(17.dp)
+        )
     }
 }
 
 /**
  * Exact 1060 x 272 proportional rendering of the Web `string-diagram-viz` L0 SVG,
- * drawn natively in Jetpack Compose Canvas + interactive touch nodes.
+ * reused identically by both portrait scrollable card and landscape fullscreen Activity.
  */
 @Composable
-private fun FullStringDiagramCanvas(
+fun FullStringDiagramCanvas(
     diagram: MobileDiagramDto,
     selectedNode: String?,
     plainTerm: Boolean,
@@ -438,7 +243,6 @@ private fun FullStringDiagramCanvas(
     val active = selectedNode?.takeIf { it != "ALL" }
     fun t(std: String, plain: String) = if (plainTerm) plain else std
 
-    // Exact topological upstream/downstream rules matching Web L0
     fun wireRole(wire: String): String {
         if (active == null) return if (wire == "W_EXP") "idle_stop" else "idle"
         return when (active) {
@@ -507,12 +311,10 @@ private fun FullStringDiagramCanvas(
         }
     }
 
-    // Proportional mapping helpers from 1060 x 272 reference coordinate system -> Dp
     fun dx(x: Float): Dp = canvasWidth * (x / 1060f)
     fun dy(y: Float): Dp = canvasHeight * (y / 272f)
 
     Box(modifier = Modifier.width(canvasWidth).height(canvasHeight)) {
-        // Vector Wires Layer (exact 1:1 paths from public/index.html lines 925-974)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val sx = size.width / 1060f
             val sy = size.height / 272f
@@ -533,28 +335,23 @@ private fun FullStringDiagramCanvas(
                 )
             }
 
-            // Top bus: Opening Equity -> NW
             drawWire("W_OPEN_NW") {
                 moveTo(px(16f), py(24f))
                 lineTo(px(584f), py(24f))
                 cubicTo(px(614f), py(24f), px(614f), py(52f), px(644f), py(52f))
             }
-            // OCI -> CI
             drawWire("W_OCI") {
                 moveTo(px(16f), py(64f))
                 lineTo(px(410f), py(64f))
             }
-            // OpRev -> IS
             drawWire("W_OPREV") {
                 moveTo(px(16f), py(118f))
                 lineTo(px(140f), py(118f))
             }
-            // FinRev -> IS
             drawWire("W_FINREV") {
                 moveTo(px(16f), py(146f))
                 lineTo(px(140f), py(146f))
             }
-            // IS -> Electrical Ground-Stop (Expenses & Tax)
             drawWire("W_EXP", dashed = true) {
                 moveTo(px(280f), py(152f))
                 cubicTo(px(296f), py(152f), px(296f), py(180f), px(312f), py(180f))
@@ -565,7 +362,6 @@ private fun FullStringDiagramCanvas(
             drawLine(stopCol, Offset(px(319f), py(175.5f)), Offset(px(319f), py(184.5f)), gStroke, StrokeCap.Round)
             drawLine(stopCol, Offset(px(323f), py(178f)), Offset(px(323f), py(182f)), gStroke, StrokeCap.Round)
 
-            // Net Income Stem + Fork Dot -> CI (top) and CF (bottom)
             drawWire("W_NI_STEM") {
                 moveTo(px(280f), py(124f))
                 lineTo(px(362f), py(124f))
@@ -587,40 +383,33 @@ private fun FullStringDiagramCanvas(
                 center = Offset(px(362f), py(124f))
             )
 
-            // CI -> NW (Comprehensive Income)
             drawWire("W_CI2NW") {
                 moveTo(px(550f), py(76f))
                 lineTo(px(644f), py(76f))
             }
-            // Opening Cash -> CF
             drawWire("W_OPEN_C") {
                 moveTo(px(16f), py(210f))
                 lineTo(px(644f), py(210f))
             }
-            // Bottom bus: Opening Non-Cash Assets & Liabilities -> BS
             drawWire("W_OTHER") {
                 moveTo(px(16f), py(248f))
                 lineTo(px(826f), py(248f))
                 cubicTo(px(860f), py(248f), px(860f), py(164f), px(890f), py(164f))
             }
-            // NW -> BS (Ending Equity)
             drawWire("W_NW_BS") {
                 moveTo(px(796f), py(64f))
                 cubicTo(px(844f), py(64f), px(844f), py(114f), px(890f), py(114f))
             }
-            // CF -> BS (Ending Cash)
             drawWire("W_C_BS") {
                 moveTo(px(796f), py(182f))
                 cubicTo(px(844f), py(182f), px(844f), py(134f), px(890f), py(134f))
             }
-            // CF -> BS (Investing & Financing delta)
             drawWire("W_INV_BS") {
                 moveTo(px(796f), py(210f))
                 cubicTo(px(846f), py(210f), px(848f), py(150f), px(890f), py(150f))
             }
         }
 
-        // Exact crisp wire labels positioned on open wire segments (zero collisions on 840dp+ canvas!)
         val ociSign = if (masked || diagram.ociMtm < 0) "" else "+"
         WireLabel("${t("期初股东权益", "期初净身家")} ${MoneyFmt.wan(diagram.begEquity, masked)}", wireColor(wireRole("W_OPEN_NW")), dx(18f), dy(4f))
         WireLabel("${t("其他综合收益 OCI", "未卖出浮盈")} $ociSign${MoneyFmt.wanShort(diagram.ociMtm, masked)}", wireColor(wireRole("W_OCI")), dx(18f), dy(44f))
@@ -635,9 +424,7 @@ private fun FullStringDiagramCanvas(
         WireLabel("期末现金 ${MoneyFmt.wan(diagram.endCash, masked)}", wireColor(wireRole("W_C_BS")), dx(796f), dy(164f))
         WireLabel("${t("投资与偿债", "理财还债")} ${MoneyFmt.wanShort(diagram.nonCashDelta, masked)}", wireColor(wireRole("W_INV_BS")), dx(792f), dy(215f))
 
-        // 5 Standard Form 10-K Statement Nodes at exact desktop positions
         DiagramNodeBox(
-            code = "IS",
             title = t("利润表", "收支表"),
             subtitle = "${MoneyFmt.wanShort(diagram.netIncome, masked)} · IS",
             accent = nodeAccent("IS"),
@@ -647,7 +434,6 @@ private fun FullStringDiagramCanvas(
             modifier = Modifier.offset(x = dx(144f), y = dy(100f)).width(dx(132f)).height(dy(66f))
         )
         DiagramNodeBox(
-            code = "CI",
             title = t("综合收益表", "总盈亏表"),
             subtitle = "${MoneyFmt.wanShort(diagram.compIncome, masked)} · CI",
             accent = nodeAccent("CI"),
@@ -657,7 +443,6 @@ private fun FullStringDiagramCanvas(
             modifier = Modifier.offset(x = dx(414f), y = dy(46f)).width(dx(132f)).height(dy(60f))
         )
         DiagramNodeBox(
-            code = "EQ",
             title = t("股东权益表", "净资产变动"),
             subtitle = "${MoneyFmt.wan(diagram.endEquity, masked)} · EQ",
             accent = nodeAccent("NW"),
@@ -667,7 +452,6 @@ private fun FullStringDiagramCanvas(
             modifier = Modifier.offset(x = dx(648f), y = dy(32f)).width(dx(144f)).height(dy(66f))
         )
         DiagramNodeBox(
-            code = "CF",
             title = t("现金流量表", "现金流水"),
             subtitle = "${MoneyFmt.wan(diagram.endCash, masked)} · CF",
             accent = nodeAccent("CF"),
@@ -677,7 +461,6 @@ private fun FullStringDiagramCanvas(
             modifier = Modifier.offset(x = dx(648f), y = dy(162f)).width(dx(144f)).height(dy(66f))
         )
         DiagramNodeBox(
-            code = "BS",
             title = t("资产负债表", "家底快照"),
             subtitle = "${t("总资产", "家底")} ${MoneyFmt.wan(diagram.totalAssets, masked)}",
             accent = nodeAccent("BS"),
@@ -702,7 +485,6 @@ private fun WireLabel(text: String, color: Color, x: Dp, y: Dp) {
 
 @Composable
 private fun DiagramNodeBox(
-    code: String,
     title: String,
     subtitle: String,
     accent: Color,
@@ -782,10 +564,4 @@ private fun LegendDot(color: Color, label: String) {
         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(color))
         Text(label, fontSize = 10.5.sp, color = palette.ink3)
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

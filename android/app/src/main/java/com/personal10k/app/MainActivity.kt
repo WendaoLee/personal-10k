@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
@@ -219,37 +220,42 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
+                            .size(34.dp)
+                            .clip(CircleShape)
                             .background(if (plainTerm) palette.accentSoft else palette.surface)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 vm.togglePlainTerm()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (plainTerm) "白话" else "标准",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (plainTerm) palette.accent else palette.ink2,
-                            fontWeight = FontWeight.SemiBold
+                        Icon(
+                            imageVector = Icons.Rounded.Translate,
+                            contentDescription = "切换标准财报术语与生活白话",
+                            tint = if (plainTerm) palette.accent else palette.ink2,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            vm.toggleMask()
-                        },
-                        modifier = Modifier.size(34.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (masked) palette.accentSoft else palette.surface)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                vm.toggleMask()
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                             contentDescription = "隐藏或显示金额",
                             tint = if (masked) palette.accent else palette.ink2,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personal10k.app.DiagramFullscreenActivity
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.remote.MobileSnapshotDto
 import com.personal10k.app.data.remote.MobileStatementRowDto
@@ -65,13 +67,24 @@ import com.personal10k.app.ui.theme.MoneyFmt
 import java.util.Locale
 import kotlin.math.abs
 
-private data class StatementSpec(
+data class StatementSpec(
     val code: String,
     val title: String,
     val enTag: String,
     val periodCol: String,
     val rows: List<MobileStatementRowDto>
 )
+
+fun buildStatementSpec(node: String, snap: MobileSnapshotDto, plainTerm: Boolean): StatementSpec {
+    fun t(std: String, plain: String) = if (plainTerm) plain else std
+    return when (node) {
+        "IS" -> StatementSpec("IS", t("合并利润表", "收支损益表"), "Statements of Operations", snap.diagram.periodLabel, snap.statements.IS)
+        "CI" -> StatementSpec("CI", t("合并综合收益表", "含浮盈总盈亏表"), "Comprehensive Income", snap.diagram.periodLabel, snap.statements.CI)
+        "BS" -> StatementSpec("BS", t("合并资产负债表", "资产与欠款快照"), "Balance Sheet", snap.asOfDate, snap.statements.BS)
+        "NW" -> StatementSpec("NW", t("合并股东权益变动表", "净资产变动表"), "Shareholders' Equity", snap.diagram.periodLabel, snap.statements.NW)
+        else -> StatementSpec("CF", t("合并现金流量表", "现金进出流水表"), "Cash Flows", snap.diagram.periodLabel, snap.statements.CF)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,19 +97,13 @@ fun BriefScreen(
     onSyncNow: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
+    val context = LocalContext.current
     var selectedNode by remember { mutableStateOf<String?>(null) } // null = all, else IS/CI/NW/CF/BS
     var fullSheetNode by remember { mutableStateOf<String?>(null) }
     var overviewMode by remember { mutableStateOf("10K") } // "10K" | "ACCOUNTS"
 
     fun t(std: String, plain: String) = if (plainTerm) plain else std
-
-    fun buildSpec(node: String, snap: MobileSnapshotDto): StatementSpec = when (node) {
-        "IS" -> StatementSpec("IS", t("合并利润表", "收支损益表"), "Statements of Operations", snap.diagram.periodLabel, snap.statements.IS)
-        "CI" -> StatementSpec("CI", t("合并综合收益表", "含浮盈总盈亏表"), "Comprehensive Income", snap.diagram.periodLabel, snap.statements.CI)
-        "BS" -> StatementSpec("BS", t("合并资产负债表", "资产与欠款快照"), "Balance Sheet", snap.asOfDate, snap.statements.BS)
-        "NW" -> StatementSpec("NW", t("合并股东权益变动表", "净资产变动表"), "Shareholders' Equity", snap.diagram.periodLabel, snap.statements.NW)
-        else -> StatementSpec("CF", t("合并现金流量表", "现金进出流水表"), "Cash Flows", snap.diagram.periodLabel, snap.statements.CF)
-    }
+    fun buildSpec(node: String, snap: MobileSnapshotDto): StatementSpec = buildStatementSpec(node, snap, plainTerm)
 
     // Fullscreen iOS Modal Bottom Sheet for deep-reading a Form 10-K statement
     if (fullSheetNode != null && snapshot != null) {
@@ -243,7 +250,8 @@ fun BriefScreen(
                     plainTerm = plainTerm,
                     masked = masked,
                     onSelectNode = { selectedNode = it },
-                    onOpenFullStatement = { fullSheetNode = it }
+                    onOpenFullStatement = { fullSheetNode = it },
+                    onLaunchLandscape = { DiagramFullscreenActivity.launch(context, selectedNode) }
                 )
             }
 
@@ -354,7 +362,7 @@ fun BriefScreen(
  *   - Negative figures formatted in accounting parentheses (1,234.56)
  */
 @Composable
-private fun Form10KStatementCard(
+fun Form10KStatementCard(
     spec: StatementSpec,
     plainTerm: Boolean,
     masked: Boolean,

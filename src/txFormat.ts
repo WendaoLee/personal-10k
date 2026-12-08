@@ -91,7 +91,12 @@ export function buildTransactionSnippet(
   }
   if (body.type === "mtm_stock" || body.type === "mtm_ins") {
     if (Math.abs(rawAmt) < 0.01) return { ok: false, error: "重估变动额不能为 0" };
-    const assetAcc = body.type === "mtm_stock" ? "Assets:Broker:Stocks" : "Assets:Invest:Insurance";
+    const assetAcc =
+      body.type === "mtm_stock"
+        ? "Assets:Broker:Stocks"
+        : body.category && body.category.startsWith("Assets:Invest:Insurance")
+          ? sanitizeAccountName(body.category, "Assets:Invest:Insurance:WholeLife")
+          : "Assets:Invest:Insurance:WholeLife";
     const s1 = rawAmt >= 0 ? rawAmt.toFixed(2) : `-${Math.abs(rawAmt).toFixed(2)}`;
     const s2 = rawAmt >= 0 ? `-${rawAmt.toFixed(2)}` : Math.abs(rawAmt).toFixed(2);
     return {
