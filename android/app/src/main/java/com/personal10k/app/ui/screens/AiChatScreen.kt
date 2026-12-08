@@ -7,10 +7,23 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,26 +54,29 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MapsUgc
+import androidx.compose.material.icons.rounded.MicNone
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -84,17 +100,28 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -102,20 +129,26 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.personal10k.app.R
 import com.personal10k.app.data.ai.AiChatMessage
 import com.personal10k.app.data.ai.AiDraftEntry
 import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.security.AiConfig
+import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleSegmentedBar
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
+import kotlinx.coroutines.delay
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -164,39 +197,107 @@ fun AiChatScreen(
 ) {
     val palette = LocalP10kPalette.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val listState = rememberLazyListState()
+
     var inputText by remember { mutableStateOf("") }
     var showConfigSheet by remember { mutableStateOf(false) }
+    var showAttachmentTray by remember { mutableStateOf(false) }
+    var isVoiceMode by remember { mutableStateOf(false) }
+    var isCancellingVoice by remember { mutableStateOf(false) }
+    var voiceElapsedSec by remember { mutableIntStateOf(0) }
     var editingDraftPair by remember { mutableStateOf<Pair<String, AiDraftEntry>?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Live recording timer
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            voiceElapsedSec = 0
+            while (true) {
+                delay(1000L)
+                voiceElapsedSec += 1
+            }
+        } else {
+            voiceElapsedSec = 0
+            isCancellingVoice = false
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(4)
     ) { uris ->
+        showAttachmentTray = false
         if (uris.isNotEmpty()) onAttachUris(uris)
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        showAttachmentTray = false
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            onAttachUris(listOf(uri))
+        }
+    }
+
+    fun launchCameraCapture() {
+        val dir = File(context.cacheDir, "captures").apply { mkdirs() }
+        val file = File(dir, "receipt_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        pendingCameraUri = uri
+        cameraLauncher.launch(uri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) launchCameraCapture()
+    }
+
+    fun triggerCamera() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted) launchCameraCapture() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
     val docPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        showAttachmentTray = false
         if (uri != null) onAttachDocument(uri)
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) onStartVoice()
+        if (granted) {
+            isVoiceMode = true
+            showAttachmentTray = false
+        }
     }
 
-    fun triggerVoiceStart() {
+    // Modern WeChat/Muse pattern: tapping mic toggles into Hold-to-Talk mode, NEVER starts recording immediately
+    fun toggleVoiceMode() {
+        if (isVoiceMode) {
+            isVoiceMode = false
+            return
+        }
         if (!aiConfig.isConfigured) {
             showConfigSheet = true
             return
         }
+        showAttachmentTray = false
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (granted) onStartVoice() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        if (granted) {
+            isVoiceMode = true
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
-    val lastMsgLen = messages.lastOrNull()?.text?.length ?: 0
+    val lastMsg = messages.lastOrNull()
+    val lastMsgLen = (lastMsg?.text?.length ?: 0) + (lastMsg?.reasoning?.length ?: 0)
     LaunchedEffect(messages.size, lastMsgLen) {
         if (messages.isNotEmpty()) {
             listState.scrollToItem(messages.lastIndex)
@@ -234,175 +335,189 @@ fun AiChatScreen(
         )
     }
 
+    val headerLiveStatus = when {
+        isRecordingVoice -> if (isCancellingVoice) "松开取消录音" else "正在聆听..."
+        isTranscribingVoice -> "正在转写语音..."
+        isOcringDoc -> "正在识别文档..."
+        isSending -> lastMsg?.statusNote ?: "思考中..."
+        speakingMessageId != null -> "正在朗读..."
+        !aiConfig.isConfigured -> "点击配置 API Key"
+        else -> null
+    }
+    val isAgentBusy = isSending || isRecordingVoice || isTranscribingVoice || isOcringDoc || speakingMessageId != null
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvas)
     ) {
-        // Clean Apple Navigation Header with Web Search & Deep Thinking Toggles
-        Row(
+        // Muse-style Centered Avatar Header
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.canvas)
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Left: Back
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(palette.surface)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = palette.ink, modifier = Modifier.size(20.dp))
-                }
-                Text(
-                    text = "AI 助手",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.ink
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "返回",
+                    tint = palette.ink,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Center: Muse-style Jingjing Avatar Anchor (tap to open Agent / API config)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { showConfigSheet = true }
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                // Official DeepSeek Built-in Free Web Search Toggle
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (webSearchEnabled) palette.accentSoft else palette.surface)
-                        .clickable(onClick = onToggleWebSearch),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Language,
-                        contentDescription = "联网搜索",
-                        tint = if (webSearchEnabled) palette.accent else palette.ink3,
-                        modifier = Modifier.size(18.dp)
+                JingjingAvatar(
+                    size = 38.dp,
+                    isActive = isAgentBusy,
+                    showStatusDot = true,
+                    isConfigured = aiConfig.isConfigured
+                )
+                Text(
+                    text = "鲸鲸",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink
+                )
+                if (!headerLiveStatus.isNullOrBlank()) {
+                    Text(
+                        text = headerLiveStatus,
+                        fontSize = 11.sp,
+                        color = if (!aiConfig.isConfigured) palette.warn else palette.accent,
+                        maxLines = 1
                     )
                 }
+            }
 
-                // Official DeepSeek Thinking Mode Toggle
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (useReasoner) palette.accentSoft else palette.surface)
-                        .clickable(onClick = onToggleReasoner),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Psychology,
-                        contentDescription = "深度思考",
-                        tint = if (useReasoner) palette.accent else palette.ink3,
-                        modifier = Modifier.size(18.dp)
-                    )
+            // Right: New Chat & Config
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (messages.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(palette.surface)
+                            .clickable(enabled = !isSending, onClick = onClearChat),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MapsUgc,
+                            contentDescription = "新对话",
+                            tint = palette.ink2,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
-
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(if (!aiConfig.isConfigured) palette.accentSoft else palette.surface)
                         .clickable { showConfigSheet = true },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = "配置 API Key",
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "模型与配置",
                         tint = if (!aiConfig.isConfigured) palette.accent else palette.ink2,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(19.dp)
                     )
-                }
-
-                if (messages.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(palette.surface)
-                            .clickable(onClick = onClearChat),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "清空会话",
-                            tint = palette.ink2,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
                 }
             }
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = palette.border)
 
-        // Chat Viewport
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // Chat Viewport + Floating Recording Overlay
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
             if (messages.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.accentSoft),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
+                    JingjingAvatar(
+                        size = 86.dp,
+                        isActive = false,
+                        showStatusDot = false,
+                        isConfigured = aiConfig.isConfigured
+                    )
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = if (aiConfig.isConfigured) "截图、语音、PDF 账单或联网理账" else "请先配置 DeepSeek API Key",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = if (aiConfig.isConfigured) "你好，我是鲸鲸" else "配置后唤醒鲸鲸",
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
                         color = palette.ink
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(22.dp))
 
                     if (!aiConfig.isConfigured) {
                         Button(
                             onClick = { showConfigSheet = true },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.height(46.dp)
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.height(48.dp)
                         ) {
-                            Text("立即配置 API Key", fontWeight = FontWeight.SemiBold)
+                            Text("填写 DeepSeek API Key", fontWeight = FontWeight.SemiBold)
                         }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            StarterChip("选账单截图自动识单记账") {
+                            StarterChip(
+                                icon = Icons.Rounded.PhotoLibrary,
+                                text = "选账单截图自动识单记账"
+                            ) {
                                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }
-                            StarterChip("说一句话语音记账") {
-                                triggerVoiceStart()
+                            StarterChip(
+                                icon = Icons.Rounded.MicNone,
+                                text = "按住说话 · 语音口述记账"
+                            ) {
+                                if (!isVoiceMode) toggleVoiceMode()
                             }
-                            StarterChip("导入 PDF 账单 / 保单 OCR 解析") {
+                            StarterChip(
+                                icon = Icons.Rounded.Description,
+                                text = "导入 PDF 账单 / 保单 OCR 解析"
+                            ) {
                                 docPicker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
                             }
-                            StarterChip("梳理当前家底、负债与本月收支") {
-                                onSend("帮我梳理一下当前资产负债结构和本月收支情况")
+                            StarterChip(
+                                icon = Icons.Rounded.Language,
+                                text = "梳理当前家底、负债与本月收支"
+                            ) {
+                                onSend("帮我用表格梳理一下当前资产负债结构和本月收支情况")
                             }
                         }
                     }
@@ -412,7 +527,7 @@ fun AiChatScreen(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     items(messages, key = { it.id }) { msg ->
                         if (msg.role == "user") {
@@ -438,247 +553,446 @@ fun AiChatScreen(
                     }
                 }
             }
-        }
 
-        // Bottom Composer Bar
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.surface)
-                .imePadding()
-                .navigationBarsPadding()
-        ) {
-            HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-
-            // Attached Screenshots & OCR Documents Strip
-            if (pendingImages.isNotEmpty() || pendingDocs.isNotEmpty() || isOcringDoc) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    pendingImages.forEach { img ->
-                        Box(modifier = Modifier.size(64.dp)) {
-                            Image(
-                                bitmap = img.preview.asImageBitmap(),
-                                contentDescription = "待识图截图",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(0.5.dp, palette.border, RoundedCornerShape(10.dp))
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(2.dp)
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.65f))
-                                    .clickable { onRemovePendingImage(img.id) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "移除", tint = Color.White, modifier = Modifier.size(12.dp))
-                            }
-                        }
-                    }
-
-                    pendingDocs.forEach { doc ->
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.canvas)
-                                .border(0.5.dp, palette.border, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Rounded.Description, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "${doc.fileName} (${doc.pageCount}页)",
-                                fontSize = 12.5.sp,
-                                color = palette.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 150.dp)
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "移除",
-                                tint = palette.ink3,
-                                modifier = Modifier
-                                    .size(15.dp)
-                                    .clickable { onRemovePendingDoc(doc.id) }
-                            )
-                        }
-                    }
-
-                    if (isOcringDoc) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.accentSoft)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                            Text("正在 OCR 解析文档...", fontSize = 12.5.sp, color = palette.accent)
-                        }
-                    }
+            // Floating Hold-to-Talk Voice Recording / Transcribing HUD
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isRecordingVoice || isTranscribingVoice,
+                enter = fadeIn(tween(150)) + expandVertically(expandFrom = Alignment.Bottom),
+                exit = fadeOut(tween(150)) + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 14.dp)
+            ) {
+                val hudBg = when {
+                    isTranscribingVoice -> palette.accent
+                    isCancellingVoice -> palette.negative
+                    else -> palette.ink
                 }
-            }
-
-            if (isRecordingVoice || isTranscribingVoice) {
-                // Clean Active Voice Recording / Transcribing Bar
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(hudBg.copy(alpha = 0.94f))
+                        .padding(horizontal = 18.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (isRecordingVoice) {
-                        OutlinedButton(
-                            onClick = onCancelVoice,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.height(42.dp)
-                        ) {
-                            Text("取消")
-                        }
-                        Button(
-                            onClick = onStopVoiceAndSend,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.negative),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f).height(42.dp)
-                        ) {
-                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("录音中，点击结束并发送", fontWeight = FontWeight.SemiBold)
-                        }
+                    if (isTranscribingVoice) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "鲸鲸正在听写语音...",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White
+                        )
                     } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.accentSoft)
-                                .padding(vertical = 11.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                            Spacer(Modifier.width(8.dp))
-                            Text("DeepSeek 语音识别中...", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.accent)
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        val min = voiceElapsedSec / 60
+                        val sec = voiceElapsedSec % 60
+                        Text(
+                            text = String.format(Locale.US, "%02d:%02d", min, sec),
+                            style = TextStyle(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (isCancellingVoice) "松开手指，取消发送" else "松开发送 · 上滑取消",
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.92f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Modern Floating Rounded Composer Card (Muse / DeepSeek / WeChat Standard)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.canvas)
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.surface)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(24.dp))
+            ) {
+                // Pending Attachments Preview Strip
+                if (pendingImages.isNotEmpty() || pendingDocs.isNotEmpty() || isOcringDoc) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        pendingImages.forEach { img ->
+                            Box(modifier = Modifier.size(60.dp)) {
+                                Image(
+                                    bitmap = img.preview.asImageBitmap(),
+                                    contentDescription = "待识图截图",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(0.5.dp, palette.border, RoundedCornerShape(12.dp))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .clickable { onRemovePendingImage(img.id) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "移除", tint = Color.White, modifier = Modifier.size(11.dp))
+                                }
+                            }
+                        }
+
+                        pendingDocs.forEach { doc ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.canvas)
+                                    .border(0.5.dp, palette.border, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Description, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = "${doc.fileName} (${doc.pageCount}页)",
+                                    fontSize = 12.sp,
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "移除",
+                                    tint = palette.ink3,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable { onRemovePendingDoc(doc.id) }
+                                )
+                            }
+                        }
+
+                        if (isOcringDoc) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = palette.accent)
+                                Text("正在 OCR 解析...", fontSize = 12.sp, color = palette.accent)
+                            }
                         }
                     }
                 }
-            } else {
+
+                // Main Input Row: [Voice/Keyboard Switch] [TextInput OR Hold-to-Talk Pill] [Send Button]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(palette.canvas)
-                            .clickable {
-                                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            .background(if (isVoiceMode) palette.accentSoft else palette.canvas)
+                            .clickable(enabled = !isRecordingVoice && !isTranscribingVoice) {
+                                toggleVoiceMode()
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "选截图", tint = palette.accent, modifier = Modifier.size(20.dp))
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(palette.canvas)
-                            .clickable(enabled = !isOcringDoc) {
-                                docPicker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Description, contentDescription = "上传 PDF", tint = palette.accent, modifier = Modifier.size(19.dp))
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(palette.canvas)
-                            .padding(horizontal = 14.dp, vertical = 9.dp)
-                    ) {
-                        if (inputText.isEmpty()) {
-                            Text(
-                                text = when {
-                                    pendingImages.isNotEmpty() || pendingDocs.isNotEmpty() -> "补充说明（可选），直接发送"
-                                    else -> "问账单、发截图或点右侧说话"
-                                },
-                                fontSize = 14.sp,
-                                color = palette.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            textStyle = TextStyle(color = palette.ink, fontSize = 15.sp),
-                            cursorBrush = SolidColor(palette.accent),
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth()
+                        Icon(
+                            imageVector = if (isVoiceMode) Icons.Rounded.Keyboard else Icons.Rounded.MicNone,
+                            contentDescription = if (isVoiceMode) "切换键盘输入" else "切换按住说话",
+                            tint = if (isVoiceMode) palette.accent else palette.ink2,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    val hasContent = inputText.isNotBlank() || pendingImages.isNotEmpty() || pendingDocs.isNotEmpty()
-                    if (hasContent) {
+                    if (isVoiceMode) {
+                        val cancelThresholdPx = with(density) { 64.dp.toPx() }
+                        val latestConfigured by rememberUpdatedState(aiConfig.isConfigured)
+                        val latestSending by rememberUpdatedState(isSending || isTranscribingVoice)
+                        val latestStart by rememberUpdatedState(onStartVoice)
+                        val latestStopAndSend by rememberUpdatedState(onStopVoiceAndSend)
+                        val latestCancel by rememberUpdatedState(onCancelVoice)
+
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(if (!isSending) palette.accent else palette.well)
-                                .clickable(enabled = !isSending) {
-                                    if (!aiConfig.isConfigured) {
-                                        showConfigSheet = true
-                                        return@clickable
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    when {
+                                        isRecordingVoice && isCancellingVoice -> palette.negative.copy(alpha = 0.14f)
+                                        isRecordingVoice -> palette.accentSoft
+                                        else -> palette.canvas
                                     }
-                                    val toSend = inputText
-                                    inputText = ""
-                                    onSend(toSend)
+                                )
+                                .border(
+                                    width = if (isRecordingVoice) 1.dp else 0.5.dp,
+                                    color = when {
+                                        isRecordingVoice && isCancellingVoice -> palette.negative
+                                        isRecordingVoice -> palette.accent
+                                        else -> palette.border
+                                    },
+                                    shape = RoundedCornerShape(20.dp)
+                                )
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        if (latestSending) return@awaitEachGesture
+                                        if (!latestConfigured) {
+                                            showConfigSheet = true
+                                            return@awaitEachGesture
+                                        }
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (!granted) {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            return@awaitEachGesture
+                                        }
+
+                                        val startY = down.position.y
+                                        var cancelling = false
+                                        isCancellingVoice = false
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestStart()
+
+                                        var finishedNormally = false
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) {
+                                                finishedNormally = true
+                                                break
+                                            }
+                                            val dy = change.position.y - startY
+                                            val nowCancel = dy < -cancelThresholdPx
+                                            if (nowCancel != cancelling) {
+                                                cancelling = nowCancel
+                                                isCancellingVoice = nowCancel
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            change.consume()
+                                        }
+
+                                        isCancellingVoice = false
+                                        if (finishedNormally && !cancelling) {
+                                            latestStopAndSend()
+                                        } else {
+                                            latestCancel()
+                                        }
+                                    }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "发送",
-                                tint = if (!isSending) Color.White else palette.ink3,
-                                modifier = Modifier.size(18.dp)
+                            Text(
+                                text = when {
+                                    isTranscribingVoice -> "正在识别语音..."
+                                    isRecordingVoice && isCancellingVoice -> "松开取消发送"
+                                    isRecordingVoice -> "松开 结束发送"
+                                    else -> "按住 说话"
+                                },
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when {
+                                    isRecordingVoice && isCancellingVoice -> palette.negative
+                                    isRecordingVoice -> palette.accent
+                                    else -> palette.ink
+                                }
                             )
                         }
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(if (!isSending) palette.accentSoft else palette.well)
-                                .clickable(enabled = !isSending) { triggerVoiceStart() },
-                            contentAlignment = Alignment.Center
+                                .weight(1f)
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = "语音输入",
-                                tint = if (!isSending) palette.accent else palette.ink3,
-                                modifier = Modifier.size(20.dp)
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = if (pendingImages.isNotEmpty() || pendingDocs.isNotEmpty()) {
+                                        "补充说明（可选），直接发送"
+                                    } else {
+                                        "发消息、贴账单或问鲸鲸..."
+                                    },
+                                    fontSize = 15.sp,
+                                    color = palette.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = {
+                                    inputText = it
+                                    if (showAttachmentTray) showAttachmentTray = false
+                                },
+                                textStyle = TextStyle(color = palette.ink, fontSize = 15.sp, lineHeight = 21.sp),
+                                cursorBrush = SolidColor(palette.accent),
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
+                    }
+
+                    val canSend = !isSending && !isTranscribingVoice && !isRecordingVoice &&
+                        (inputText.isNotBlank() || pendingImages.isNotEmpty() || pendingDocs.isNotEmpty())
+
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) palette.accent else palette.canvas)
+                            .clickable(enabled = canSend) {
+                                if (!aiConfig.isConfigured) {
+                                    showConfigSheet = true
+                                    return@clickable
+                                }
+                                showAttachmentTray = false
+                                val toSend = inputText
+                                inputText = ""
+                                onSend(toSend)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.accent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowUpward,
+                                contentDescription = "发送",
+                                tint = if (canSend) Color.White else palette.ink3,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Compact Sub-Toolbar Row: [Unified + Attachment] [深度思考] [联网搜索]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val plusRotation by animateFloatAsState(
+                        targetValue = if (showAttachmentTray) 45f else 0f,
+                        animationSpec = tween(180),
+                        label = "plusRot"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (showAttachmentTray) palette.accentSoft else palette.canvas)
+                            .clickable(enabled = !isRecordingVoice) {
+                                showAttachmentTray = !showAttachmentTray
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "添加附件",
+                            tint = if (showAttachmentTray) palette.accent else palette.ink2,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .rotate(plusRotation)
+                        )
+                    }
+
+                    ModeToggleChip(
+                        icon = Icons.Rounded.Psychology,
+                        label = "深度思考",
+                        active = useReasoner,
+                        onClick = onToggleReasoner
+                    )
+
+                    ModeToggleChip(
+                        icon = Icons.Rounded.Language,
+                        label = "联网搜索",
+                        active = webSearchEnabled,
+                        onClick = onToggleWebSearch
+                    )
+                }
+            }
+
+            // Unified Expandable Attachment Tray (Photos + Camera + PDF/DOCX OCR)
+            AnimatedVisibility(
+                visible = showAttachmentTray,
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AttachmentTile(
+                        icon = Icons.Rounded.PhotoLibrary,
+                        label = "账单截图",
+                        tint = palette.accent,
+                        bg = palette.accentSoft,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    AttachmentTile(
+                        icon = Icons.Rounded.PhotoCamera,
+                        label = "拍摄小票",
+                        tint = palette.positive,
+                        bg = palette.positive.copy(alpha = 0.14f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        triggerCamera()
+                    }
+                    AttachmentTile(
+                        icon = Icons.Rounded.Description,
+                        label = "PDF / 文档",
+                        tint = Color(0xFF7C3AED),
+                        bg = Color(0xFF7C3AED).copy(alpha = 0.12f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        docPicker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
                     }
                 }
             }
@@ -687,18 +1001,169 @@ fun AiChatScreen(
 }
 
 @Composable
-private fun StarterChip(text: String, onClick: () -> Unit) {
+private fun JingjingAvatar(
+    size: Dp,
+    isActive: Boolean,
+    showStatusDot: Boolean,
+    isConfigured: Boolean
+) {
+    val palette = LocalP10kPalette.current
+    val pulseAlpha = if (isActive) {
+        val transition = rememberInfiniteTransition(label = "avatarPulse")
+        transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "ringAlpha"
+        ).value
+    } else 0f
+
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(size + if (isActive) 6.dp else 4.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isActive) palette.accent.copy(alpha = pulseAlpha * 0.25f)
+                    else palette.accent.copy(alpha = 0.10f)
+                )
+                .then(
+                    if (isActive) {
+                        Modifier.border(1.5.dp, palette.accent.copy(alpha = pulseAlpha), CircleShape)
+                    } else {
+                        Modifier.border(0.75.dp, palette.border, CircleShape)
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.avatar_jingjing),
+                contentDescription = "鲸鲸头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+            )
+        }
+        if (showStatusDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(palette.canvas)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(if (isConfigured) palette.positive else palette.warn)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeToggleChip(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (active) palette.accentSoft else palette.canvas)
+            .border(
+                width = 0.5.dp,
+                color = if (active) palette.accent.copy(alpha = 0.45f) else palette.border,
+                shape = RoundedCornerShape(999.dp)
+            )
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (active) palette.accent else palette.ink2,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) palette.accent else palette.ink2
+        )
+    }
+}
+
+@Composable
+private fun AttachmentTile(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    bg: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.surface)
+            .border(0.5.dp, palette.border, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(bg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        }
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.ink,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun StarterChip(icon: ImageVector, text: String, onClick: () -> Unit) {
     val palette = LocalP10kPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(palette.surface)
+            .border(0.5.dp, palette.border, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(palette.accentSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+        }
         Text(text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = palette.ink, modifier = Modifier.weight(1f))
         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
     }
@@ -724,7 +1189,7 @@ private fun UserBubble(msg: AiChatMessage) {
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(96.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                     )
                 }
             }
@@ -749,12 +1214,12 @@ private fun UserBubble(msg: AiChatMessage) {
         if (msg.text.isNotBlank()) {
             Box(
                 modifier = Modifier
-                    .widthIn(max = 290.dp)
-                    .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
+                    .widthIn(max = 296.dp)
+                    .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
                     .background(palette.accent)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 15.dp, vertical = 10.dp)
             ) {
-                Text(msg.text, fontSize = 14.5.sp, color = Color.White, lineHeight = 20.sp)
+                Text(msg.text, fontSize = 15.sp, color = Color.White, lineHeight = 21.5.sp)
             }
         }
     }
@@ -774,12 +1239,65 @@ private fun AssistantBubble(
     onCommitAll: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
+    val clipboard = LocalClipboardManager.current
     var showReasoning by remember(msg.id) { mutableStateOf(false) }
+    var copiedJustNow by remember(msg.id) { mutableStateOf(false) }
+
+    LaunchedEffect(copiedJustNow) {
+        if (copiedJustNow) {
+            delay(1500L)
+            copiedJustNow = false
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Muse-style Assistant Row Header with Jingjing Avatar
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.avatar_jingjing),
+                contentDescription = "鲸鲸",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .border(0.5.dp, palette.border, CircleShape)
+            )
+            Text(
+                text = "鲸鲸",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.ink2
+            )
+            if (msg.isStreaming && !msg.statusNote.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.accentSoft)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(11.dp),
+                        strokeWidth = 1.6.dp,
+                        color = palette.accent
+                    )
+                    Text(
+                        text = msg.statusNote,
+                        fontSize = 11.5.sp,
+                        color = palette.accent,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
         if (!msg.reasoning.isNullOrBlank()) {
             Column(
                 modifier = Modifier
@@ -814,92 +1332,142 @@ private fun AssistantBubble(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp))
-                .background(if (msg.isError) palette.negative.copy(alpha = 0.10f) else palette.surface)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (!msg.statusNote.isNullOrBlank() && msg.isStreaming) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                    Text(msg.statusNote, fontSize = 13.sp, color = palette.accent, fontWeight = FontWeight.Medium)
+        // Main Editorial Markdown Card
+        if (msg.text.isNotBlank() || msg.citations.isNotEmpty() || (msg.isStreaming && msg.reasoning.isNullOrBlank())) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (msg.isError) palette.negative.copy(alpha = 0.10f) else palette.surface)
+                    .border(
+                        width = 0.5.dp,
+                        color = if (msg.isError) palette.negative.copy(alpha = 0.30f) else palette.border,
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .padding(horizontal = 15.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (msg.text.isNotBlank()) {
+                    if (msg.isError) {
+                        Text(
+                            text = msg.text,
+                            fontSize = 14.5.sp,
+                            lineHeight = 21.sp,
+                            color = palette.negative
+                        )
+                    } else {
+                        MarkdownText(
+                            markdown = msg.text,
+                            textColor = palette.ink,
+                            selectable = !msg.isStreaming,
+                            onOpenUrl = onOpenUrl
+                        )
+                    }
+                } else if (msg.isStreaming) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+                        Text(
+                            text = msg.statusNote ?: "正在生成...",
+                            fontSize = 13.5.sp,
+                            color = palette.ink2
+                        )
+                    }
                 }
-            }
 
-            if (msg.text.isNotBlank()) {
-                Text(
-                    text = msg.text,
-                    fontSize = 14.5.sp,
-                    lineHeight = 21.sp,
-                    color = if (msg.isError) palette.negative else palette.ink
-                )
-            }
+                if (msg.citations.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        msg.citations.take(6).forEach { cit ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.canvas)
+                                    .border(0.5.dp, palette.border, RoundedCornerShape(999.dp))
+                                    .clickable { onOpenUrl(cit.url) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = cit.title,
+                                    fontSize = 11.5.sp,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 160.dp)
+                                )
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                            }
+                        }
+                    }
+                }
 
-            if (msg.citations.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    msg.citations.take(6).forEach { cit ->
+                // Clean Action Footer (Copy + TTS Speak)
+                if (!msg.isStreaming && !msg.isError && msg.text.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(palette.canvas)
-                                .clickable { onOpenUrl(cit.url) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(msg.text))
+                                    copiedJustNow = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = cit.title,
-                                fontSize = 11.5.sp,
-                                color = palette.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 160.dp)
-                            )
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = palette.accent, modifier = Modifier.size(11.dp))
-                        }
-                    }
-                }
-            }
-
-            // TTS Playback Button on completed assistant messages
-            if (!msg.isStreaming && !msg.isError && msg.text.isNotBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (isSpeaking) palette.accentSoft else palette.canvas)
-                            .clickable(enabled = !isLoadingTts, onClick = onToggleSpeak)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (isLoadingTts) {
-                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = palette.accent)
-                            Text("合成中", fontSize = 11.5.sp, color = palette.accent)
-                        } else {
                             Icon(
-                                imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.Rounded.VolumeUp,
-                                contentDescription = if (isSpeaking) "停止朗读" else "语音朗读",
-                                tint = if (isSpeaking) palette.accent else palette.ink2,
-                                modifier = Modifier.size(15.dp)
+                                imageVector = if (copiedJustNow) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "复制",
+                                tint = if (copiedJustNow) palette.positive else palette.ink2,
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = if (isSpeaking) "停止" else "朗读",
+                                text = if (copiedJustNow) "已复制" else "复制",
                                 fontSize = 11.5.sp,
-                                color = if (isSpeaking) palette.accent else palette.ink2
+                                color = if (copiedJustNow) palette.positive else palette.ink2
                             )
+                        }
+
+                        Spacer(Modifier.width(8.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isSpeaking) palette.accentSoft else palette.canvas)
+                                .clickable(enabled = !isLoadingTts, onClick = onToggleSpeak)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (isLoadingTts) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = palette.accent)
+                                Text("合成中", fontSize = 11.5.sp, color = palette.accent)
+                            } else {
+                                Icon(
+                                    imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.Rounded.VolumeUp,
+                                    contentDescription = if (isSpeaking) "停止朗读" else "语音朗读",
+                                    tint = if (isSpeaking) palette.accent else palette.ink2,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (isSpeaking) "停止" else "朗读",
+                                    fontSize = 11.5.sp,
+                                    color = if (isSpeaking) palette.accent else palette.ink2
+                                )
+                            }
                         }
                     }
                 }
@@ -930,7 +1498,9 @@ private fun AssistantBubble(
             if (msg.drafts.size >= 2 && pendingCount >= 2) {
                 Button(
                     onClick = onCommitAll,
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text("全部确认入账 ($pendingCount 笔)", fontWeight = FontWeight.SemiBold)
@@ -1038,7 +1608,9 @@ private fun AiDraftCard(
             } else {
                 OutlinedButton(
                     onClick = onEdit,
-                    modifier = Modifier.weight(1f).height(40.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp),
                     shape = RoundedCornerShape(11.dp),
                     contentPadding = PaddingValues(0.dp)
                 ) {
@@ -1049,7 +1621,9 @@ private fun AiDraftCard(
                 Button(
                     onClick = onCommit,
                     enabled = draft.frozenWarning == null,
-                    modifier = Modifier.weight(1.3f).height(40.dp),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(40.dp),
                     shape = RoundedCornerShape(11.dp),
                     contentPadding = PaddingValues(0.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
@@ -1104,7 +1678,24 @@ fun AiConfigBottomSheet(
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("DeepSeek API 配置", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.avatar_jingjing),
+                    contentDescription = "鲸鲸",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .border(0.75.dp, palette.border, CircleShape)
+                )
+                Column {
+                    Text("鲸鲸 · DeepSeek 配置", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                    Text("本机 Keystore 加密存储，直连官方接口", fontSize = 12.sp, color = palette.ink3)
+                }
+            }
 
             OutlinedTextField(
                 value = apiKey,
@@ -1187,14 +1778,18 @@ fun AiConfigBottomSheet(
                 OutlinedButton(
                     onClick = { onTest(currentCfg()) },
                     enabled = !isTesting && apiKey.isNotBlank(),
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text(if (isTesting) "测试中..." else "测试连接")
                 }
                 Button(
                     onClick = { onSave(currentCfg()) },
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text("保存", fontWeight = FontWeight.SemiBold)
@@ -1354,7 +1949,10 @@ private fun EditAiDraftSheet(
             )
             AppleCard(cornerRadius = 16.dp, padding = 0.dp) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable { showDatePicker = true }.padding(horizontal = 14.dp, vertical = 13.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDatePicker = true }
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -1366,7 +1964,10 @@ private fun EditAiDraftSheet(
                 if (needsCategory && catOptions.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(start = 14.dp), thickness = 0.5.dp, color = palette.border)
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { pickerMode = "CAT" }.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pickerMode = "CAT" }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1379,7 +1980,10 @@ private fun EditAiDraftSheet(
                 if (needsPay && payOptions.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(start = 14.dp), thickness = 0.5.dp, color = palette.border)
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { pickerMode = "PAY" }.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pickerMode = "PAY" }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1407,7 +2011,9 @@ private fun EditAiDraftSheet(
                     )
                 },
                 enabled = validAmt,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Text("应用修改", fontWeight = FontWeight.SemiBold)

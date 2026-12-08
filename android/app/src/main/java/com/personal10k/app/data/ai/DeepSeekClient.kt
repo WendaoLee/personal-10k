@@ -646,7 +646,7 @@ class DeepSeekClient {
         val closedThrough = snapshot?.closedThrough ?: "尚未冻结"
 
         return """
-你是用户的个人 US GAAP / Form 10-K 复式财务助手。回答简洁、准确、说人话，绝不编造不存在的账本数据或科目代码。
+你是用户的个人 US GAAP / Form 10-K 复式财务助手「鲸鲸」。回答简洁、准确、说人话，可使用清晰简洁的 Markdown（标题、列表、对账表格）排版；绝不编造不存在的账本数据或科目代码。
 
 核心记账规则：
 1. 日常消费 -> type="expense", category=Expenses:*, payAccount=支付账户(Assets:Cash:*/A_MMF/信用卡/美团月付)
