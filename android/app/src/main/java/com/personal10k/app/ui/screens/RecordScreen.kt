@@ -553,10 +553,12 @@ fun RecordScreen(
             }
             Text(
                 text = if (expr.isBlank()) "¥0.00" else "¥$expr",
-                fontSize = displayFontSize,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-1.4).sp,
-                fontFamily = FontFamily.Monospace,
+                style = androidx.compose.ui.text.TextStyle(
+                    fontSize = displayFontSize,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-1.4).sp,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = amountColor,
                 maxLines = 1,
                 textAlign = TextAlign.Center

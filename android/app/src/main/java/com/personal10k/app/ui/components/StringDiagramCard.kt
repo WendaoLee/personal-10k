@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,9 +47,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,16 +60,20 @@ import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
 
 /**
- * Zero-collision portrait-native interactive 5-node Form 10-K String Diagram.
- * Exact geometric lane separation ensures zero label overlap across all phone widths (320dp - 460dp).
+ * Clean Apple-styled 3-column Left-to-Right 5-Node Form 10-K String Diagram.
+ * Matches string-diagram-viz topology authentically without overlapping labels or vertical sprawl:
+ *   Col 1: IS (+ dashed ground-stop below)
+ *   Col 2: CI -> EQ (top/mid), CF (bottom)  [fed via Net Income fork junction]
+ *   Col 3: BS (tall anchor receiving EQ & CF)
  */
 @Composable
 fun StringDiagramCard(
     diagram: MobileDiagramDto,
-    selectedNode: String?, // null/"ALL", "IS", "CI", "NW", "CF", "BS"
+    selectedNode: String?, // null, "IS", "CI", "NW", "CF", "BS"
     plainTerm: Boolean,
     masked: Boolean,
     onSelectNode: (String?) -> Unit,
+    onOpenFullStatement: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalP10kPalette.current
@@ -79,13 +86,12 @@ fun StringDiagramCard(
         if (active == null) return if (wire == "STOP") "idle_stop" else "idle"
         return when (active) {
             "IS" -> when (wire) {
-                "IN_REV" -> "in"
                 "STOP" -> "stop"
                 "NI_STEM", "NI_TO_CI", "NI_TO_CF" -> "out"
                 else -> "dim"
             }
             "CI" -> when (wire) {
-                "IN_OCI", "NI_STEM", "NI_TO_CI" -> "in"
+                "NI_STEM", "NI_TO_CI" -> "in"
                 "CI_TO_NW" -> "out"
                 else -> "dim"
             }
@@ -111,15 +117,15 @@ fun StringDiagramCard(
         "in" -> palette.accent
         "out" -> palette.positive
         "stop" -> palette.negative
-        "idle_stop" -> palette.negative.copy(alpha = 0.52f)
+        "idle_stop" -> palette.negative.copy(alpha = 0.45f)
         "dim" -> palette.ink3.copy(alpha = 0.16f)
-        else -> if (palette.isDark) Color(0xFF636366) else Color(0xFFA0A0A8)
+        else -> if (palette.isDark) Color(0xFF5A5A60) else Color(0xFFB5B5BE)
     }
 
     fun wireWidthDp(role: String): Dp = when (role) {
-        "in", "out", "stop" -> 2.4.dp
-        "dim" -> 1.2.dp
-        else -> 1.6.dp
+        "in", "out", "stop" -> 2.3.dp
+        "dim" -> 1.1.dp
+        else -> 1.5.dp
     }
 
     fun nodeAccent(nodeId: String): Color = when (nodeId) {
@@ -144,86 +150,102 @@ fun StringDiagramCard(
     }
 
     AppleCard(modifier = modifier, cornerRadius = 22.dp, padding = 16.dp) {
+        // Clean Apple card header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
-                    text = t("财务勾稽 · String Diagram", "资金流动图 · String Diagram"),
+                    text = "String Diagram",
                     style = MaterialTheme.typography.titleMedium,
                     fontSize = 15.sp,
                     color = palette.ink
                 )
                 Text(
-                    text = "${diagram.periodLabel} · 轻点任意节点查看对应主表",
+                    text = diagram.periodLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.ink3
+                )
+            }
+            if (active != null) {
+                Text(
+                    text = "全部",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectNode(null)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            } else {
+                Text(
+                    text = "轻点节点查表",
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 11.5.sp,
                     color = palette.ink3
                 )
             }
-            if (active != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(palette.accentSoft)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectNode(null)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "重置全览",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
 
-        // Generous 344dp portrait canvas with strictly separated horizontal lanes
+        // Compact 188dp Left-to-Right 3-Column String Diagram (Zero text overlap!)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(344.dp)
+                .height(188.dp)
         ) {
             val w = maxWidth
-            val nodeW = (w * 0.42f).coerceIn(114.dp, 166.dp)
-            val nodeH = 58.dp
-            val bsW = (w * 0.72f).coerceIn(210.dp, 280.dp)
-            val bsH = 62.dp
+            val colW = (w * 0.285f).coerceIn(84.dp, 118.dp)
+            val gap = (w - colW * 3f) / 2f
 
-            val leftCx = w * 0.24f
-            val rightCx = w * 0.76f
-            val midCx = w * 0.50f
+            val col1X = 0.dp
+            val col2X = colW + gap
+            val col3X = (colW + gap) * 2f
 
-            val row1Top = 28.dp
-            val row2Top = 152.dp
-            val row3Top = 276.dp
+            val midNodeH = 50.dp
+            val midGap = 14.dp
+            val ciTop = 4.dp
+            val eqTop = ciTop + midNodeH + midGap          // 68.dp
+            val cfTop = eqTop + midNodeH + midGap          // 132.dp
+
+            val isH = 58.dp
+            val isTop = eqTop - 4.dp                       // 64.dp (vertically balanced left anchor)
+
+            val bsH = 116.dp
+            val bsTop = eqTop + (midNodeH * 2 + midGap - bsH) / 2f // spans cleanly across EQ & CF
 
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val cw = size.width
-                val lCx = cw * 0.24f
-                val rCx = cw * 0.76f
-                val mCx = cw * 0.50f
+                val c1Right = colW.toPx()
+                val c2Left = col2X.toPx()
+                val c2Right = (col2X + colW).toPx()
+                val c2MidX = (c2Left + c2Right) / 2f
+                val c3Left = col3X.toPx()
 
-                val r1Top = row1Top.toPx()
-                val r1Bot = (row1Top + nodeH).toPx()
-                val r2Top = row2Top.toPx()
-                val r2Bot = (row2Top + nodeH).toPx()
-                val r3Top = row3Top.toPx()
+                val isMidY = (isTop + isH / 2f).toPx()
+                val isBotY = (isTop + isH).toPx()
+                val ciMidY = (ciTop + midNodeH / 2f).toPx()
+                val ciBotY = (ciTop + midNodeH).toPx()
+                val eqTopY = eqTop.toPx()
+                val eqMidY = (eqTop + midNodeH / 2f).toPx()
+                val cfMidY = (cfTop + midNodeH / 2f).toPx()
+                val bsTopPortY = (bsTop + bsH * 0.28f).toPx()
+                val bsBotPortY = (bsTop + bsH * 0.72f).toPx()
 
-                val nHalfW = nodeW.toPx() / 2f
-                val bsHalfW = bsW.toPx() / 2f
-                val dash = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
+                val forkX = (c1Right + c2Left) / 2f
+                val dash = PathEffect.dashPathEffect(floatArrayOf(7f, 6f), 0f)
 
-                fun drawWire(path: Path, wireId: String, dashed: Boolean = false) {
-                    val role = wireRole(wireId)
+                fun drawWire(path: Path, id: String, dashed: Boolean = false) {
+                    val role = wireRole(id)
                     drawPath(
                         path = path,
                         color = wireColor(role),
@@ -235,133 +257,85 @@ fun StringDiagramCard(
                     )
                 }
 
-                // 1. Top input: Revenue/Interest -> IS
+                // 1. IS -> Ground-Stop (dashed red outflow straight under IS)
+                val stopX = (colW * 0.5f).toPx()
+                val stopEndY = isBotY + 26.dp.toPx()
                 drawWire(Path().apply {
-                    moveTo(lCx, 18.dp.toPx())
-                    lineTo(lCx, r1Top)
-                }, "IN_REV")
-
-                // 2. Top input: OCI -> CI
-                drawWire(Path().apply {
-                    moveTo(rCx, 18.dp.toPx())
-                    lineTo(rCx, r1Top)
-                }, "IN_OCI")
-
-                // 3. Far-left Ground-Stop Outflow from IS (x = 11% lane, completely isolated from center fork!)
-                val stopX = (lCx - nHalfW * 0.62f).coerceAtLeast(18.dp.toPx())
-                val stopEndY = r1Bot + 24.dp.toPx()
-                val stopRole = wireRole("STOP")
-                drawWire(Path().apply {
-                    moveTo(stopX, r1Bot)
+                    moveTo(stopX, isBotY)
                     lineTo(stopX, stopEndY)
                 }, "STOP", dashed = true)
-                val gCol = wireColor(stopRole)
-                val gW = 1.8.dp.toPx()
-                drawLine(gCol, Offset(stopX - 9.dp.toPx(), stopEndY + 2.dp.toPx()), Offset(stopX + 9.dp.toPx(), stopEndY + 2.dp.toPx()), gW, StrokeCap.Round)
-                drawLine(gCol, Offset(stopX - 5.5.dp.toPx(), stopEndY + 6.dp.toPx()), Offset(stopX + 5.5.dp.toPx(), stopEndY + 6.dp.toPx()), gW, StrokeCap.Round)
-                drawLine(gCol, Offset(stopX - 2.dp.toPx(), stopEndY + 10.dp.toPx()), Offset(stopX + 2.dp.toPx(), stopEndY + 10.dp.toPx()), gW, StrokeCap.Round)
+                val gCol = wireColor(wireRole("STOP"))
+                val gStroke = 1.6.dp.toPx()
+                drawLine(gCol, Offset(stopX - 9.dp.toPx(), stopEndY + 2.dp.toPx()), Offset(stopX + 9.dp.toPx(), stopEndY + 2.dp.toPx()), gStroke, StrokeCap.Round)
+                drawLine(gCol, Offset(stopX - 5.5.dp.toPx(), stopEndY + 6.dp.toPx()), Offset(stopX + 5.5.dp.toPx(), stopEndY + 6.dp.toPx()), gStroke, StrokeCap.Round)
+                drawLine(gCol, Offset(stopX - 2.dp.toPx(), stopEndY + 10.dp.toPx()), Offset(stopX + 2.dp.toPx(), stopEndY + 10.dp.toPx()), gStroke, StrokeCap.Round)
 
-                // 4. Center Fork Junction (Net Income splits to CI and CF without double-counting OCI)
-                val stemStartX = lCx + nHalfW * 0.36f
-                val forkX = cw * 0.45f
-                val forkY = r1Bot + 24.dp.toPx()
+                // 2. IS -> Fork Junction Dot (Net Income stem)
                 drawWire(Path().apply {
-                    moveTo(stemStartX, r1Bot)
-                    cubicTo(stemStartX, r1Bot + 14.dp.toPx(), forkX, forkY - 12.dp.toPx(), forkX, forkY)
+                    moveTo(c1Right, isMidY)
+                    lineTo(forkX, isMidY)
                 }, "NI_STEM")
 
-                // 4a. Fork -> CI bottom-left port
-                val ciInX = rCx - nHalfW * 0.56f
+                // 2a. Fork -> CI (curves up-right)
                 drawWire(Path().apply {
-                    moveTo(forkX, forkY)
-                    cubicTo(forkX + 18.dp.toPx(), forkY, ciInX, r1Bot + 20.dp.toPx(), ciInX, r1Bot)
+                    moveTo(forkX, isMidY)
+                    cubicTo(forkX + (c2Left - forkX) * 0.55f, isMidY, forkX + (c2Left - forkX) * 0.15f, ciMidY, c2Left, ciMidY)
                 }, "NI_TO_CI")
 
-                // 4b. Fork -> CF top-right port
-                val cfInX = lCx + nHalfW * 0.32f
+                // 2b. Fork -> CF (curves down-right)
                 drawWire(Path().apply {
-                    moveTo(forkX, forkY)
-                    cubicTo(forkX, forkY + 20.dp.toPx(), cfInX, r2Top - 20.dp.toPx(), cfInX, r2Top)
+                    moveTo(forkX, isMidY)
+                    cubicTo(forkX + (c2Left - forkX) * 0.55f, isMidY, forkX + (c2Left - forkX) * 0.15f, cfMidY, c2Left, cfMidY)
                 }, "NI_TO_CF")
 
+                // Junction Fork Dot
                 val forkRole = wireRole("NI_STEM")
                 drawCircle(
                     color = wireColor(forkRole),
-                    radius = if (forkRole == "in" || forkRole == "out") 4.5.dp.toPx() else 3.4.dp.toPx(),
-                    center = Offset(forkX, forkY)
+                    radius = if (forkRole == "in" || forkRole == "out") 3.8.dp.toPx() else 2.8.dp.toPx(),
+                    center = Offset(forkX, isMidY)
                 )
 
-                // 5. Far-right lane: CI -> EQ (x = 82% lane, completely separated from center fork!)
-                val ciOutX = rCx + nHalfW * 0.24f
+                // 3. CI -> EQ (vertical straight wire in Col 2)
                 drawWire(Path().apply {
-                    moveTo(ciOutX, r1Bot)
-                    lineTo(ciOutX, r2Top)
+                    moveTo(c2MidX, ciBotY)
+                    lineTo(c2MidX, eqTopY)
                 }, "CI_TO_NW")
 
-                // 6. CF -> BS (left diagonal)
-                val bsLeftIn = mCx - bsHalfW * 0.48f
+                // 4. EQ -> BS (upper-right smooth Bézier)
+                val rMidX = (c2Right + c3Left) / 2f
                 drawWire(Path().apply {
-                    moveTo(lCx, r2Bot)
-                    cubicTo(lCx, r2Bot + 28.dp.toPx(), bsLeftIn, r3Top - 28.dp.toPx(), bsLeftIn, r3Top)
-                }, "CF_TO_BS")
-
-                // 7. EQ -> BS (right diagonal)
-                val bsRightIn = mCx + bsHalfW * 0.48f
-                drawWire(Path().apply {
-                    moveTo(rCx, r2Bot)
-                    cubicTo(rCx, r2Bot + 28.dp.toPx(), bsRightIn, r3Top - 28.dp.toPx(), bsRightIn, r3Top)
+                    moveTo(c2Right, eqMidY)
+                    cubicTo(rMidX, eqMidY, rMidX, bsTopPortY, c3Left, bsTopPortY)
                 }, "NW_TO_BS")
+
+                // 5. CF -> BS (lower-right smooth Bézier)
+                drawWire(Path().apply {
+                    moveTo(c2Right, cfMidY)
+                    cubicTo(rMidX, cfMidY, rMidX, bsBotPortY, c3Left, bsBotPortY)
+                }, "CF_TO_BS")
             }
 
-            // Strictly separated centered Wire Labels (mathematically zero collision)
-            CenteredWirePill(
-                text = "${t("收入", "进账")} ${MoneyFmt.wanShort(diagram.opRev + diagram.finRev, masked)}",
-                color = wireColor(wireRole("IN_REV")),
-                centerX = leftCx,
-                topY = 2.dp
-            )
-            CenteredWirePill(
-                text = "OCI ${MoneyFmt.wanShort(diagram.ociMtm, masked)}",
-                color = wireColor(wireRole("IN_OCI")),
-                centerX = rightCx,
-                topY = 2.dp
-            )
-            CenteredWirePill(
-                text = "${t("费用与税", "消费")}",
-                color = wireColor(wireRole("STOP")),
-                centerX = (leftCx - nodeW * 0.31f).coerceAtLeast(30.dp),
-                topY = row1Top + nodeH + 38.dp
-            )
-            CenteredWirePill(
-                text = "${t("净利润", "净攒")} ${MoneyFmt.wanShort(diagram.netIncome, masked)}",
-                color = wireColor(wireRole("NI_STEM")),
-                centerX = w * 0.48f,
-                topY = row1Top + nodeH + 34.dp
-            )
-            CenteredWirePill(
-                text = "${t("综合", "总盈")} ${MoneyFmt.wanShort(diagram.compIncome, masked)}",
-                color = wireColor(wireRole("CI_TO_NW")),
-                centerX = rightCx + nodeW * 0.12f,
-                topY = row1Top + nodeH + 14.dp
-            )
-            CenteredWirePill(
-                text = "${t("期末现金", "活钱")} ${MoneyFmt.wanShort(diagram.endCash, masked)}",
-                color = wireColor(wireRole("CF_TO_BS")),
-                centerX = leftCx + 6.dp,
-                topY = row2Top + nodeH + 22.dp
-            )
-            CenteredWirePill(
-                text = "${t("股东权益", "净身家")} ${MoneyFmt.wanShort(diagram.endEquity, masked)}",
-                color = wireColor(wireRole("NW_TO_BS")),
-                centerX = rightCx - 6.dp,
-                topY = row2Top + nodeH + 22.dp
-            )
+            // Tiny crisp label under ground-stop (completely isolated in bottom-left empty space)
+            Box(
+                modifier = Modifier
+                    .offset(x = col1X, y = isTop + isH + 40.dp)
+                    .width(colW),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = t("费用与税", "消费流出"),
+                    fontSize = 10.sp,
+                    color = wireColor(wireRole("STOP")),
+                    maxLines = 1
+                )
+            }
 
-            // 5 Interactive Statement Nodes
-            DiagramNodeBox(
+            // Col 1: IS
+            DiagramNodeTile(
                 code = "IS",
                 title = t("利润表", "收支表"),
-                metric = MoneyFmt.wanShort(diagram.netIncome, masked),
+                value = MoneyFmt.wanShort(diagram.netIncome, masked),
                 accent = nodeAccent("IS"),
                 selected = active == "IS",
                 dimmed = !nodeConnected("IS"),
@@ -369,16 +343,14 @@ fun StringDiagramCard(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSelectNode(if (active == "IS") null else "IS")
                 },
-                modifier = Modifier
-                    .offset(x = leftCx - nodeW / 2, y = row1Top)
-                    .width(nodeW)
-                    .height(nodeH)
+                modifier = Modifier.offset(x = col1X, y = isTop).width(colW).height(isH)
             )
 
-            DiagramNodeBox(
+            // Col 2: CI, EQ, CF
+            DiagramNodeTile(
                 code = "CI",
-                title = t("综合收益", "总盈亏表"),
-                metric = MoneyFmt.wanShort(diagram.compIncome, masked),
+                title = t("综合收益", "总盈亏"),
+                value = MoneyFmt.wanShort(diagram.compIncome, masked),
                 accent = nodeAccent("CI"),
                 selected = active == "CI",
                 dimmed = !nodeConnected("CI"),
@@ -386,33 +358,13 @@ fun StringDiagramCard(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSelectNode(if (active == "CI") null else "CI")
                 },
-                modifier = Modifier
-                    .offset(x = rightCx - nodeW / 2, y = row1Top)
-                    .width(nodeW)
-                    .height(nodeH)
+                modifier = Modifier.offset(x = col2X, y = ciTop).width(colW).height(midNodeH)
             )
 
-            DiagramNodeBox(
-                code = "CF",
-                title = t("现金流量", "现金流水"),
-                metric = MoneyFmt.wanShort(diagram.endCash, masked),
-                accent = nodeAccent("CF"),
-                selected = active == "CF",
-                dimmed = !nodeConnected("CF"),
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelectNode(if (active == "CF") null else "CF")
-                },
-                modifier = Modifier
-                    .offset(x = leftCx - nodeW / 2, y = row2Top)
-                    .width(nodeW)
-                    .height(nodeH)
-            )
-
-            DiagramNodeBox(
+            DiagramNodeTile(
                 code = "EQ",
                 title = t("股东权益", "净资产"),
-                metric = MoneyFmt.wanShort(diagram.endEquity, masked),
+                value = MoneyFmt.wanShort(diagram.endEquity, masked),
                 accent = nodeAccent("NW"),
                 selected = active == "NW",
                 dimmed = !nodeConnected("NW"),
@@ -420,16 +372,29 @@ fun StringDiagramCard(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSelectNode(if (active == "NW") null else "NW")
                 },
-                modifier = Modifier
-                    .offset(x = rightCx - nodeW / 2, y = row2Top)
-                    .width(nodeW)
-                    .height(nodeH)
+                modifier = Modifier.offset(x = col2X, y = eqTop).width(colW).height(midNodeH)
             )
 
-            DiagramNodeBox(
+            DiagramNodeTile(
+                code = "CF",
+                title = t("现金流", "现金"),
+                value = MoneyFmt.wanShort(diagram.endCash, masked),
+                accent = nodeAccent("CF"),
+                selected = active == "CF",
+                dimmed = !nodeConnected("CF"),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelectNode(if (active == "CF") null else "CF")
+                },
+                modifier = Modifier.offset(x = col2X, y = cfTop).width(colW).height(midNodeH)
+            )
+
+            // Col 3: BS (Tall Anchor Box)
+            DiagramNodeTile(
                 code = "BS",
-                title = t("资产负债表", "家底快照"),
-                metric = "${t("总资产", "总家底")} ${MoneyFmt.wan(diagram.totalAssets, masked)} · ${t("负债", "欠款")} ${MoneyFmt.wan(diagram.totalLiab, masked)}",
+                title = t("资产负债", "家底快照"),
+                value = MoneyFmt.wan(diagram.totalAssets, masked),
+                subValue = "${t("负债", "欠")} ${MoneyFmt.wan(diagram.totalLiab, masked)}",
                 accent = nodeAccent("BS"),
                 selected = active == "BS",
                 dimmed = !nodeConnected("BS"),
@@ -437,64 +402,73 @@ fun StringDiagramCard(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSelectNode(if (active == "BS") null else "BS")
                 },
-                modifier = Modifier
-                    .offset(x = midCx - bsW / 2, y = row3Top)
-                    .width(bsW)
-                    .height(bsH)
+                modifier = Modifier.offset(x = col3X, y = bsTop).width(colW).height(bsH)
             )
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(12.dp))
+
+        // Crisp Single-Line Interactive Flow Formula Bar (replaces cramped micro-labels on wires!)
+        val formulaText = when (active) {
+            "IS" -> "${t("收入", "进账")} ${MoneyFmt.wanShort(diagram.opRev + diagram.finRev, masked)} − ${t("费用税", "支出")} ${MoneyFmt.wanShort(diagram.totalOutflow, masked)} = ${t("净利润", "净攒")} ${MoneyFmt.wanShort(diagram.netIncome, masked)}"
+            "CI" -> "${t("净利润", "净攒")} ${MoneyFmt.wanShort(diagram.netIncome, masked)} + OCI ${MoneyFmt.wanShort(diagram.ociMtm, masked)} = ${t("综合收益", "总变富")} ${MoneyFmt.wanShort(diagram.compIncome, masked)}"
+            "NW" -> "${t("期初权益", "期初")} ${MoneyFmt.wan(diagram.begEquity, masked)} + ${t("综合收益", "变富")} ${MoneyFmt.wanShort(diagram.compIncome, masked)} = ${MoneyFmt.wan(diagram.endEquity, masked)}"
+            "CF" -> "${t("期初现金", "期初")} ${MoneyFmt.wan(diagram.begCash, masked)} → ${t("期末现金", "活钱")} ${MoneyFmt.wan(diagram.endCash, masked)}"
+            "BS" -> "${t("资产", "家底")} ${MoneyFmt.wan(diagram.totalAssets, masked)} = ${t("负债", "欠款")} ${MoneyFmt.wan(diagram.totalLiab, masked)} + ${t("权益", "净身家")} ${MoneyFmt.wan(diagram.endEquity, masked)}"
+            else -> "${t("净利润", "净攒")}分叉入综合收益与现金流，最终汇入${t("资产负债表", "家底快照")}"
+        }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (active != null) nodeAccent(active).copy(alpha = if (palette.isDark) 0.16f else 0.09f) else palette.canvas)
+                .then(
+                    if (active != null) Modifier.clickable { onOpenFullStatement(active) }
+                    else Modifier
+                )
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            LegendDot(palette.accent, "上游流入")
-            LegendDot(palette.positive, "下游流出")
-            LegendDot(palette.negative, t("成本费用税", "消费流出"))
+            Text(
+                text = formulaText,
+                style = TextStyle(
+                    fontSize = 11.5.sp,
+                    fontWeight = if (active != null) FontWeight.Medium else FontWeight.Normal,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = if (active != null) palette.ink else palette.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (active != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "完整表",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = nodeAccent(active)
+                    )
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = nodeAccent(active),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun CenteredWirePill(
-    text: String,
-    color: Color,
-    centerX: Dp,
-    topY: Dp
-) {
-    val palette = LocalP10kPalette.current
-    val pillW = 88.dp
-    Box(
-        modifier = Modifier
-            .offset(x = (centerX - pillW / 2).coerceAtLeast(0.dp), y = topY)
-            .width(pillW),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            fontSize = 9.5.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Medium,
-            color = color,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
-                .background(palette.surface.copy(alpha = 0.92f))
-                .padding(horizontal = 4.dp, vertical = 1.dp)
-        )
-    }
-}
-
-@Composable
-private fun DiagramNodeBox(
+private fun DiagramNodeTile(
     code: String,
     title: String,
-    metric: String,
+    value: String,
+    subValue: String? = null,
     accent: Color,
     selected: Boolean,
     dimmed: Boolean,
@@ -502,100 +476,96 @@ private fun DiagramNodeBox(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalP10kPalette.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(14.dp)
 
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1.03f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-        label = "nodeScale"
+        targetValue = if (selected) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        label = "tileScale"
     )
-    val bgColor by animateColorAsState(
+    val bg by animateColorAsState(
         targetValue = when {
-            selected -> accent.copy(alpha = if (palette.isDark) 0.22f else 0.10f)
-            else -> if (palette.isDark) Color(0xFF26262A) else Color(0xFFF9F9FB)
+            selected -> accent.copy(alpha = if (palette.isDark) 0.24f else 0.11f)
+            else -> if (palette.isDark) Color(0xFF262629) else Color(0xFFF9F9FB)
         },
-        animationSpec = tween(180),
-        label = "nodeBg"
+        animationSpec = tween(160),
+        label = "tileBg"
     )
-    val borderColor by animateColorAsState(
+    val borderCol by animateColorAsState(
         targetValue = if (selected) accent else palette.border,
-        animationSpec = tween(180),
-        label = "nodeBorder"
+        animationSpec = tween(160),
+        label = "tileBorder"
     )
 
     Column(
         modifier = modifier
             .scale(scale)
-            .alpha(if (dimmed) 0.36f else 1f)
+            .alpha(if (dimmed) 0.35f else 1f)
             .then(
                 if (selected && !palette.isDark) {
-                    Modifier.shadow(6.dp, shape, spotColor = accent.copy(alpha = 0.25f))
+                    Modifier.shadow(5.dp, shape, spotColor = accent.copy(alpha = 0.25f))
                 } else Modifier
             )
             .clip(shape)
-            .background(bgColor)
-            .border(if (selected) 1.8.dp else 0.8.dp, borderColor, shape)
+            .background(bg)
+            .border(if (selected) 1.6.dp else 0.75.dp, borderCol, shape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 7.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(5.dp)
                     .clip(CircleShape)
                     .background(accent)
             )
             Text(
-                text = code,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-                color = if (selected) accent else palette.ink3
-            )
-            Text(
                 text = title,
-                fontSize = 12.5.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
-            text = metric,
-            fontSize = 10.5.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            text = value,
+            style = TextStyle(
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
+            ),
             color = if (selected) accent else palette.ink2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun LegendDot(color: Color, label: String) {
-    val palette = LocalP10kPalette.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(color)
-        )
-        Text(label, fontSize = 10.5.sp, color = palette.ink3)
+        if (!subValue.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = subValue,
+                style = TextStyle(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
+                color = palette.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            Text(
+                text = code,
+                fontSize = 8.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = palette.ink3.copy(alpha = 0.75f),
+                maxLines = 1
+            )
+        }
     }
 }

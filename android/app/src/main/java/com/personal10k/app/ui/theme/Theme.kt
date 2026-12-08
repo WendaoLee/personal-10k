@@ -141,8 +141,10 @@ private val AppleTypography = Typography(
     bodyMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.15).sp),
     bodySmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.05).sp),
     labelMedium = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.1).sp),
-    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
+    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
 )
+
+val TabularNumStyle = TextStyle(fontFeatureSettings = "tnum")
 
 @Composable
 fun resolveIsDark(themeMode: ThemeMode): Boolean = when (themeMode) {
