@@ -154,6 +154,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val themeMode by vm.themeMode.collectAsState()
     val plainTerm by vm.plainTerm.collectAsState()
     val masked by vm.masked.collectAsState()
+    val accountOrder by vm.accountOrder.collectAsState()
+    val isMutating by vm.isMutating.collectAsState()
     val updateState by vm.updateState.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
@@ -339,12 +341,18 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     plainTerm = plainTerm,
                     masked = masked,
                     isSyncing = isSyncing,
-                    onSyncNow = { vm.syncNow(silent = false) }
+                    isMutating = isMutating,
+                    onSyncNow = { vm.syncNow(silent = false) },
+                    onSelectPeriod = vm::selectPeriod,
+                    onClosePeriod = vm::closePeriod,
+                    onReopenLastPeriod = vm::reopenLastPeriod
                 )
                 1 -> RecordScreen(
                     accounts = accounts,
+                    accountOrder = accountOrder,
                     plainTerm = plainTerm,
                     masked = masked,
+                    onUpdateAccountOrder = vm::updateAccountOrder,
                     onSave = { date, type, payee, memo, amount, cat, pay, onSaved ->
                         vm.recordEntry(date, type, payee, memo, amount, cat, pay, onSaved)
                     }
@@ -352,9 +360,15 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 2 -> LedgerScreen(
                     unsynced = unsynced,
                     syncedTxs = syncedTxs,
+                    accounts = accounts,
+                    accountOrder = accountOrder,
                     masked = masked,
                     isSyncing = isSyncing,
+                    isMutating = isMutating,
                     onSyncNow = { vm.syncNow(silent = false) },
+                    onUpdateSyncedTx = vm::updateSyncedTx,
+                    onDeleteSyncedTx = vm::deleteSyncedTx,
+                    onUpdatePending = vm::updatePendingEntry,
                     onDeleteUnsynced = vm::deleteUnsynced,
                     onRetryRejected = vm::retryRejected
                 )
@@ -367,11 +381,15 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     themeMode = themeMode,
                     plainTerm = plainTerm,
                     masked = masked,
+                    accounts = accounts,
+                    accountOrder = accountOrder,
                     updateState = updateState,
                     onSyncNow = { vm.syncNow(silent = false) },
                     onSetTheme = vm::setThemeMode,
                     onTogglePlainTerm = vm::togglePlainTerm,
                     onToggleMask = vm::toggleMask,
+                    onUpdateAccountOrder = vm::updateAccountOrder,
+                    onResetAccountOrder = vm::resetAccountOrder,
                     onCheckUpdates = vm::openUpdateSheet,
                     onDownloadUpdate = vm::downloadAndInstallUpdate,
                     onDismissUpdateSheet = vm::dismissUpdateSheet,

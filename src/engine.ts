@@ -31,6 +31,7 @@ export function normalizeBook(raw?: string | null): BookKey {
 }
 
 export function getLedgerDir(book: BookKey = "real"): string {
+  if (process.env.P10K_LEDGER_DIR) return process.env.P10K_LEDGER_DIR;
   const realDir = path.join(PROJECT_ROOT, "ledger");
   const demoDir = path.join(PROJECT_ROOT, "ledger-demo");
   if (book === "demo") {
@@ -42,6 +43,158 @@ export function getLedgerDir(book: BookKey = "real"): string {
 
 export function getNotesPath(book: BookKey = "real"): string {
   return path.join(getLedgerDir(book), "notes.json");
+}
+
+export function getPeriodsPath(book: BookKey = "real"): string {
+  return path.join(getLedgerDir(book), "periods.json");
+}
+
+export interface ClosedPeriodRecord {
+  id: string;
+  label: string;
+  prevDate: string;
+  startDate: string;
+  endDate: string;
+  closedAt: string;
+  balanceFile: string;
+  assertionCount: number;
+  endAssets: number;
+  endLiab: number;
+  endEquity: number;
+  netIncome: number;
+}
+
+export interface PeriodsState {
+  closedThrough: string | null;
+  periods: ClosedPeriodRecord[];
+}
+
+export interface PeriodOption {
+  key: string;
+  label: string;
+  prevDate: string;
+  startDate: string;
+  endDate: string;
+  kind: "live" | "closed" | "fy" | "all";
+  locked: boolean;
+}
+
+export function loadPeriodsState(book: BookKey = "real"): PeriodsState {
+  const p = getPeriodsPath(book);
+  if (!fs.existsSync(p)) return { closedThrough: null, periods: [] };
+  try {
+    const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Partial<PeriodsState>;
+    const periods = Array.isArray(raw.periods) ? raw.periods : [];
+    const sorted = periods.slice().sort((a, b) => a.endDate.localeCompare(b.endDate));
+    const closedThrough = typeof raw.closedThrough === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.closedThrough)
+      ? raw.closedThrough
+      : (sorted.length > 0 ? sorted[sorted.length - 1].endDate : null);
+    return { closedThrough, periods: sorted };
+  } catch {
+    return { closedThrough: null, periods: [] };
+  }
+}
+
+function savePeriodsState(book: BookKey, state: PeriodsState) {
+  const p = getPeriodsPath(book);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify(state, null, 2) + "\n", "utf8");
+}
+
+export function checkDateFrozen(date: string, book: BookKey = "real"): string | null {
+  const state = loadPeriodsState(book);
+  if (state.closedThrough && date <= state.closedThrough) {
+    return `账期已冻结至 ${state.closedThrough}，无法变更该日期及之前的记录（请先撤销最近一次冻结）`;
+  }
+  return null;
+}
+
+function buildPeriodOptions(
+  openingDate: string,
+  lastTxDate: string,
+  years: number[],
+  isYearEndOpen: boolean,
+  periodsState: PeriodsState
+): PeriodOption[] {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const latestRef = [lastTxDate, todayIso].sort().pop()!;
+  const opts: PeriodOption[] = [];
+
+  // 1. LIVE real-time open period since last close (or since opening)
+  const livePrev = periodsState.closedThrough ?? openingDate;
+  const liveStart = addDays(livePrev, 1);
+  const liveEnd = latestRef >= liveStart ? latestRef : liveStart;
+  opts.push({
+    key: "LIVE",
+    label: periodsState.closedThrough ? `本期实时 (${liveStart.slice(5)}~)` : "本期实时",
+    prevDate: livePrev,
+    startDate: liveStart,
+    endDate: liveEnd,
+    kind: "live",
+    locked: false
+  });
+
+  // 2. User-triggered frozen settlement periods (newest first)
+  for (const cp of periodsState.periods.slice().reverse()) {
+    opts.push({
+      key: cp.id,
+      label: cp.label,
+      prevDate: cp.prevDate,
+      startDate: cp.startDate,
+      endDate: cp.endDate,
+      kind: "closed",
+      locked: true
+    });
+  }
+
+  // 3. Fiscal year views (up to 3 years)
+  for (const y of years) {
+    const prevDate = (!isYearEndOpen && y === Number(openingDate.slice(0, 4)))
+      ? openingDate
+      : `${y - 1}-12-31`;
+    const startDate = (!isYearEndOpen && y === Number(openingDate.slice(0, 4)))
+      ? addDays(openingDate, 1)
+      : `${y}-01-01`;
+    const endDate = `${y}-12-31`;
+    opts.push({
+      key: `FY${y}`,
+      label: (!isYearEndOpen && y === Number(openingDate.slice(0, 4))) ? `FY${y} (${startDate.slice(5)}~)` : `FY${y} 全年`,
+      prevDate,
+      startDate,
+      endDate,
+      kind: "fy",
+      locked: Boolean(periodsState.closedThrough && endDate <= periodsState.closedThrough)
+    });
+  }
+
+  // 4. All-time cumulative since opening
+  const allStart = addDays(openingDate, 1);
+  const allEnd = latestRef >= allStart ? latestRef : allStart;
+  opts.push({
+    key: "ALL",
+    label: "建账至今",
+    prevDate: openingDate,
+    startDate: allStart,
+    endDate: allEnd,
+    kind: "all",
+    locked: false
+  });
+
+  return opts;
+}
+
+function inferStructuredTxType(tx: NormalizedTx): string {
+  if (tx.isOpening) return "opening";
+  if (tx.isManualOci) {
+    if (tx.postings.some((p) => p.account.startsWith("Assets:Invest:Insurance"))) return "mtm_ins";
+    return "mtm_stock";
+  }
+  if (tx.postings.some((p) => p.account.startsWith("Expenses:"))) return "expense";
+  if (tx.postings.some((p) => p.account.startsWith("Income:"))) return "income";
+  const recvPos = tx.postings.find((p) => p.account === "Assets:Receivables:Company");
+  if (recvPos) return recvPos.costCny > 0 ? "reimburse_pay" : "reimburse_get";
+  if (tx.postings.some((p) => p.account.startsWith("Liabilities:") && p.costCny > 0)) return "debt_repay";
+  return "transfer";
 }
 
 export function hasDemoBook(): boolean {
@@ -731,8 +884,9 @@ function cashFlowForPeriod(compiled: CompiledLedger, prevDate: string, startDate
   };
 }
 
-export async function buildFullReport(book: BookKey = "real") {
+export async function buildFullReport(book: BookKey = "real", periodKey?: string) {
   const c = await compileLedger(book);
+  const periodsState = loadPeriodsState(book);
   const openTx = c.txs.find((t) => t.isOpening) ?? c.txs[0];
   const openingDate = openTx?.date ?? "2026-12-07";
   const lastTxDate = c.txs[c.txs.length - 1]?.date ?? openingDate;
@@ -745,6 +899,9 @@ export async function buildFullReport(book: BookKey = "real") {
   const years: number[] = [];
   for (let y = maxYear; y >= startFiscalYear && years.length < 3; y--) years.push(y);
   if (years.length === 0) years.push(maxYear);
+
+  const periodOptions = buildPeriodOptions(openingDate, lastTxDate, years, isYearEndOpen, periodsState);
+  const activePeriodOpt = (periodKey ? periodOptions.find((o) => o.key === periodKey) : null) ?? periodOptions[0];
 
   const annualFlows = years.map((y) => {
     const prevDate = (!isYearEndOpen && y === Number(openingDate.slice(0, 4)))
@@ -838,6 +995,25 @@ export async function buildFullReport(book: BookKey = "real") {
     hasHoldings: bsLatest.holdings.length > 0
   };
 
+  const selB0 = balanceSheetAsOf(c, activePeriodOpt.prevDate);
+  const selB1 = balanceSheetAsOf(c, activePeriodOpt.endDate);
+  const selInc = incomeForPeriod(c, activePeriodOpt.prevDate, activePeriodOpt.startDate, activePeriodOpt.endDate);
+  const selCf = cashFlowForPeriod(c, activePeriodOpt.prevDate, activePeriodOpt.startDate, activePeriodOpt.endDate);
+  const selEqDiff = r2(selB1.TOTAL_EQUITY - (selB0.TOTAL_EQUITY + selInc.netIncome + selInc.OCI_MTM));
+  const selectedPeriodFlow = {
+    key: activePeriodOpt.key,
+    title: activePeriodOpt.label,
+    prevDate: activePeriodOpt.prevDate,
+    startDate: activePeriodOpt.startDate,
+    endDate: activePeriodOpt.endDate,
+    locked: activePeriodOpt.locked,
+    b0: selB0,
+    b1: selB1,
+    inc: selInc,
+    cf: selCf,
+    eqDiff: selEqDiff
+  };
+
   return {
     book,
     hasDemo: hasDemoBook(),
@@ -847,13 +1023,17 @@ export async function buildFullReport(book: BookKey = "real") {
     engine: `rustledger ${c.version}`,
     txCount: c.txs.length,
     validation: c.validation,
-    maxDiff,
+    maxDiff: r2(Math.max(maxDiff, Math.abs(selB0.CHECK_DIFF), Math.abs(selB1.CHECK_DIFF), Math.abs(selCf.diff), Math.abs(selEqDiff))),
     features,
     accounts: c.accounts,
     latestPrices,
     fileNames: Object.keys(c.files).sort(),
     balanceAssertions: c.balances.slice(-16),
     offBalanceNotes,
+    periodsState,
+    periodOptions,
+    activePeriodKey: activePeriodOpt.key,
+    selectedPeriodFlow,
     years,
     bsLatest,
     bsCols,
@@ -1011,6 +1191,10 @@ export interface MobileSnapshot {
   txCount: number;
   valid: boolean;
   maxDiff: number;
+  closedThrough: string | null;
+  activePeriodKey: string;
+  activePeriodLabel: string;
+  periods: PeriodOption[];
   diagram: MobileDiagramDto;
   statements: {
     IS: MobileStatementRow[];
@@ -1061,6 +1245,10 @@ export interface MobileSnapshot {
     narration: string;
     amount: number;
     direction: "expense" | "income" | "transfer" | "oci" | "opening";
+    txType: string;
+    locked: boolean;
+    editable: boolean;
+    deletable: boolean;
     primaryAccount: string;
     primaryName: string;
     counterAccount: string;
@@ -1075,15 +1263,16 @@ export interface MobileSnapshot {
   }>;
 }
 
-export async function buildMobileSnapshot(book: BookKey = "real"): Promise<MobileSnapshot> {
-  const report = await buildFullReport(book);
+export async function buildMobileSnapshot(book: BookKey = "real", periodKey?: string): Promise<MobileSnapshot> {
+  const report = await buildFullReport(book, periodKey);
   const compiled = await compileLedger(book);
-  const bs = report.bsLatest;
-  const latestFlow = report.annualFlows[0];
+  const closedThrough = report.periodsState.closedThrough;
+  const selFlow = report.selectedPeriodFlow;
+  const bs = selFlow.b1;
 
-  // Current month (based on latest tx or today, whichever is later)
+  // Current month (based on active period end or today)
   const todayIso = new Date().toISOString().slice(0, 10);
-  const refDate = report.lastTxDate >= todayIso ? report.lastTxDate : todayIso;
+  const refDate = selFlow.endDate <= todayIso ? selFlow.endDate : (report.lastTxDate >= todayIso ? report.lastTxDate : todayIso);
   const curMonth = refDate.slice(0, 7);
   let mtdIncome = 0;
   let mtdExpense = 0;
@@ -1150,6 +1339,11 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
           currency: p.currency
         }));
 
+      const txType = inferStructuredTxType(tx);
+      const locked = Boolean(closedThrough && tx.date <= closedThrough);
+      const deletable = !tx.isOpening && !locked;
+      const editable = deletable && postings.length === 2 && postings.every((p) => p.currency === "CNY");
+
       return {
         id: tx.id,
         clientId: tx.clientId,
@@ -1158,6 +1352,10 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
         narration: tx.narration,
         amount,
         direction,
+        txType,
+        locked,
+        editable,
+        deletable,
         primaryAccount: pAcc,
         primaryName: compiled.accounts[pAcc]?.name ?? pAcc,
         counterAccount: cAcc,
@@ -1170,32 +1368,32 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
   const debtRatio = bs.TOTAL_ASSETS > 0 ? Math.round((bs.TOTAL_LIAB / bs.TOTAL_ASSETS) * 10000) / 10000 : 0;
   const currentRatio = bs.CURR_LIAB > 0 ? r2(bs.CURR_ASSETS / bs.CURR_LIAB) : null;
 
-  const inc = latestFlow?.inc;
-  const cf = latestFlow?.cf;
-  const b0 = latestFlow?.b0 ?? bs;
-  const b1 = latestFlow?.b1 ?? bs;
+  const inc = selFlow.inc;
+  const cf = selFlow.cf;
+  const b0 = selFlow.b0;
+  const b1 = selFlow.b1;
   const feat = report.features;
 
   const diagram: MobileDiagramDto = {
-    periodLabel: latestFlow?.title ?? `FY${bs.asOfDate.slice(0, 4)}`,
-    bsDate: bs.asOfDate,
+    periodLabel: selFlow.title,
+    bsDate: b1.asOfDate,
     begEquity: b0.TOTAL_EQUITY,
-    ociMtm: inc?.OCI_MTM ?? 0,
-    opRev: inc?.totalOpRev ?? 0,
-    finRev: inc?.finRev ?? 0,
-    totalOutflow: inc?.totalOutflow ?? 0,
-    netIncome: inc?.netIncome ?? 0,
-    compIncome: inc?.compIncome ?? 0,
-    begCash: cf?.begCash ?? bs.CASH_TOTAL,
+    ociMtm: inc.OCI_MTM,
+    opRev: inc.totalOpRev,
+    finRev: inc.finRev,
+    totalOutflow: inc.totalOutflow,
+    netIncome: inc.netIncome,
+    compIncome: inc.compIncome,
+    begCash: cf.begCash,
     endCash: b1.CASH_TOTAL,
-    nonCashDelta: r2((cf?.cfi ?? 0) + (cf?.cff ?? 0)),
+    nonCashDelta: r2(cf.cfi + cf.cff),
     endEquity: b1.TOTAL_EQUITY,
     totalAssets: b1.TOTAL_ASSETS,
     totalLiab: b1.TOTAL_LIAB,
-    cfo: cf?.cfo ?? 0,
-    cfi: cf?.cfi ?? 0,
-    cff: cf?.cff ?? 0,
-    fcf: cf?.fcf ?? 0
+    cfo: cf.cfo,
+    cfi: cf.cfi,
+    cff: cf.cff,
+    fcf: cf.fcf
   };
 
   const rowG = (std: string, plain: string): MobileStatementRow => ({ labelStd: std, labelPlain: plain, value: null, kind: "group" });
@@ -1302,6 +1500,10 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
     txCount: report.txCount,
     valid: report.validation.valid,
     maxDiff: report.maxDiff,
+    closedThrough,
+    activePeriodKey: report.activePeriodKey,
+    activePeriodLabel: selFlow.title,
+    periods: report.periodOptions,
     diagram,
     statements,
     kpis: {
@@ -1325,11 +1527,11 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
       mtdIncome,
       mtdExpense,
       mtdNetIncome: r2(mtdIncome - mtdExpense),
-      ytdIncome: latestFlow?.inc.totalGrossIn ?? 0,
-      ytdExpense: latestFlow?.inc.totalOutflow ?? 0,
-      ytdNetIncome: latestFlow?.inc.netIncome ?? 0,
-      ytdOci: latestFlow?.inc.OCI_MTM ?? 0,
-      ytdFcf: latestFlow?.cf.fcf ?? 0
+      ytdIncome: inc.totalGrossIn,
+      ytdExpense: inc.totalOutflow,
+      ytdNetIncome: inc.netIncome,
+      ytdOci: inc.OCI_MTM,
+      ytdFcf: cf.fcf
     },
     accounts,
     recentTxs
@@ -1338,7 +1540,8 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
 
 export async function syncMobileEntries(
   entries: MobileSyncEntry[],
-  book: BookKey = "real"
+  book: BookKey = "real",
+  periodKey?: string
 ): Promise<{
   syncedIds: string[];
   duplicateIds: string[];
@@ -1350,6 +1553,7 @@ export async function syncMobileEntries(
     const ledgerDir = getLedgerDir(book);
     const files = loadLedgerFiles(book);
     const existingClientIds = parseClientIdsFromRaw(files);
+    const periodsState = loadPeriodsState(book);
 
     const syncedIds: string[] = [];
     const duplicateIds: string[] = [];
@@ -1366,6 +1570,10 @@ export async function syncMobileEntries(
       }
       if (existingClientIds.has(cid) || seenInBatch.has(cid)) {
         duplicateIds.push(cid);
+        continue;
+      }
+      if (periodsState.closedThrough && raw.date <= periodsState.closedThrough) {
+        rejected.push({ clientId: cid, error: `账期已冻结至 ${periodsState.closedThrough}，请修改日期或先撤销冻结` });
         continue;
       }
 
@@ -1390,13 +1598,12 @@ export async function syncMobileEntries(
       }
 
       const v = wasm.validateMultiFile(files, "main.beancount");
-      const blocking = v.errors.filter((e) => !/balance/i.test(e.message));
-      if (blocking.length > 0) {
+      if (v.errors.length > 0) {
         // Roll back only this invalid entry so valid entries in the same sync batch still succeed
         if (prevFileContent === undefined) delete files[rel];
         else files[rel] = prevFileContent;
         if (localMainChanged) files["main.beancount"] = prevMainContent;
-        rejected.push({ clientId: cid, error: blocking.map((e) => e.message).join("; ") });
+        rejected.push({ clientId: cid, error: v.errors.map((e) => e.message).join("; ") });
         continue;
       }
 
@@ -1416,7 +1623,365 @@ export async function syncMobileEntries(
       fs.writeFileSync(path.join(ledgerDir, "main.beancount"), files["main.beancount"], "utf8");
     }
 
-    const snapshot = await buildMobileSnapshot(book);
+    const snapshot = await buildMobileSnapshot(book, periodKey);
     return { syncedIds, duplicateIds, rejected, snapshot };
+  });
+}
+
+function formatAssertNum(qty: number, ccy: string): string {
+  const clean = Math.abs(qty) < 0.00005 ? 0 : qty;
+  if (ccy === "CNY" || ccy === "USD" || ccy === "HKD") return clean.toFixed(2);
+  return clean.toFixed(4).replace(/\.?0+$/, (m) => (m.startsWith(".") ? "" : m));
+}
+
+export async function closePeriod(
+  input: { endDate: string; label?: string },
+  book: BookKey = "real"
+): Promise<{ ok: true; period: ClosedPeriodRecord; periodsState: PeriodsState; snapshot: MobileSnapshot } | { ok: false; error: string }> {
+  const endDate = (input.endDate || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    return { ok: false, error: "结算截止日期格式须为 YYYY-MM-DD" };
+  }
+
+  return withBookLock(book, async () => {
+    const wasm = await getWasm();
+    const compiled = await compileLedger(book);
+    if (!compiled.validation.valid) {
+      return { ok: false, error: "当前账本存在校验错误，请先修复后再结算冻结" };
+    }
+
+    const openTx = compiled.txs.find((t) => t.isOpening) ?? compiled.txs[0];
+    const openingDate = openTx?.date ?? "2026-12-07";
+    const state = loadPeriodsState(book);
+    const prevDate = state.closedThrough ?? openingDate;
+
+    if (endDate <= prevDate) {
+      return { ok: false, error: `结算截止日必须晚于上次基准日（${prevDate}）` };
+    }
+
+    const startDate = addDays(prevDate, 1);
+    const assertDate = addDays(endDate, 1);
+    const b1 = balanceSheetAsOf(compiled, endDate);
+    const inc = incomeForPeriod(compiled, prevDate, startDate, endDate);
+
+    // Compute exact native per-(account, currency) ending balances as of endDate for Assets & Liabilities
+    const nativeBal = new Map<string, number>();
+    for (const tx of compiled.txs) {
+      if (tx.date > endDate) continue;
+      for (const p of tx.postings) {
+        if (!p.account.startsWith("Assets:") && !p.account.startsWith("Liabilities:")) continue;
+        const key = `${p.account}|${p.currency}`;
+        nativeBal.set(key, (nativeBal.get(key) ?? 0) + p.units);
+      }
+    }
+
+    const assertionLines: string[] = [];
+    for (const [key, qty] of [...nativeBal.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const [acc, ccy] = key.split("|");
+      const numStr = formatAssertNum(qty, ccy);
+      assertionLines.push(`${assertDate} balance ${acc.padEnd(36)} ${numStr} ${ccy}`);
+    }
+
+    const relFile = `reconcile/close-${endDate}.beancount`;
+    const label = (input.label || "").trim() || `${endDate.slice(0, 7)} 结算 (${startDate.slice(5)}~${endDate.slice(5)})`;
+    const fileContent = [
+      `; 报告期结算冻结快照：${label}`,
+      `; 覆盖区间：${startDate} ~ ${endDate}（次日 ${assertDate} 期初余额锚点）`,
+      `; 期末资产=${b1.TOTAL_ASSETS.toFixed(2)} 负债=${b1.TOTAL_LIAB.toFixed(2)} 净资产=${b1.TOTAL_EQUITY.toFixed(2)}`,
+      "",
+      ...assertionLines,
+      ""
+    ].join("\n");
+
+    const files = loadLedgerFiles(book);
+    files[relFile] = fileContent;
+    const prevMain = files["main.beancount"] ?? "";
+    const incLine = `include "${relFile}"`;
+    const nextMain = prevMain.includes(incLine) ? prevMain : `${prevMain.trimEnd()}\n${incLine}\n`;
+    files["main.beancount"] = nextMain;
+
+    const check = wasm.validateMultiFile(files, "main.beancount");
+    if (!check.valid || check.errors.length > 0) {
+      return {
+        ok: false,
+        error: `余额快照断言校验未通过：${check.errors.slice(0, 3).map((e) => e.message).join("; ")}`
+      };
+    }
+
+    const ledgerDir = getLedgerDir(book);
+    const fullBalPath = path.join(ledgerDir, relFile);
+    fs.mkdirSync(path.dirname(fullBalPath), { recursive: true });
+    fs.writeFileSync(fullBalPath, fileContent, "utf8");
+    fs.writeFileSync(path.join(ledgerDir, "main.beancount"), nextMain, "utf8");
+
+    const record: ClosedPeriodRecord = {
+      id: `P-${endDate}`,
+      label,
+      prevDate,
+      startDate,
+      endDate,
+      closedAt: new Date().toISOString(),
+      balanceFile: relFile,
+      assertionCount: assertionLines.length,
+      endAssets: b1.TOTAL_ASSETS,
+      endLiab: b1.TOTAL_LIAB,
+      endEquity: b1.TOTAL_EQUITY,
+      netIncome: inc.netIncome
+    };
+    const nextState: PeriodsState = {
+      closedThrough: endDate,
+      periods: [...state.periods.filter((p) => p.id !== record.id), record].sort((a, b) => a.endDate.localeCompare(b.endDate))
+    };
+    savePeriodsState(book, nextState);
+
+    const snapshot = await buildMobileSnapshot(book, record.id);
+    return { ok: true, period: record, periodsState: nextState, snapshot };
+  });
+}
+
+export async function reopenLastPeriod(
+  book: BookKey = "real"
+): Promise<{ ok: true; reopened: ClosedPeriodRecord; periodsState: PeriodsState; snapshot: MobileSnapshot } | { ok: false; error: string }> {
+  return withBookLock(book, async () => {
+    const state = loadPeriodsState(book);
+    if (state.periods.length === 0) {
+      return { ok: false, error: "当前没有可撤销的已冻结账期" };
+    }
+    const last = state.periods[state.periods.length - 1];
+    const ledgerDir = getLedgerDir(book);
+    const files = loadLedgerFiles(book);
+
+    const incLine = `include "${last.balanceFile}"`;
+    const prevMain = files["main.beancount"] ?? "";
+    const nextMain = prevMain
+      .split(/\r?\n/)
+      .filter((ln) => ln.trim() !== incLine)
+      .join("\n")
+      .trimEnd() + "\n";
+
+    delete files[last.balanceFile];
+    files["main.beancount"] = nextMain;
+
+    const wasm = await getWasm();
+    const check = wasm.validateMultiFile(files, "main.beancount");
+    if (!check.valid || check.errors.length > 0) {
+      return { ok: false, error: `反结账校验失败：${check.errors.map((e) => e.message).join("; ")}` };
+    }
+
+    const fullBalPath = path.join(ledgerDir, last.balanceFile);
+    if (fs.existsSync(fullBalPath)) fs.unlinkSync(fullBalPath);
+    fs.writeFileSync(path.join(ledgerDir, "main.beancount"), nextMain, "utf8");
+
+    const remaining = state.periods.slice(0, -1);
+    const nextState: PeriodsState = {
+      closedThrough: remaining.length > 0 ? remaining[remaining.length - 1].endDate : null,
+      periods: remaining
+    };
+    savePeriodsState(book, nextState);
+
+    const snapshot = await buildMobileSnapshot(book, "LIVE");
+    return { ok: true, reopened: last, periodsState: nextState, snapshot };
+  });
+}
+
+interface RawTxBlock {
+  file: string;
+  startLine: number;
+  endLine: number;
+  date: string;
+  payee: string;
+  narration: string;
+  clientId?: string;
+  sourceId?: string;
+  accounts: string[];
+}
+
+function scanRawTransactionBlocks(files: Record<string, string>): RawTxBlock[] {
+  const blocks: RawTxBlock[] = [];
+  for (const file of Object.keys(files).sort()) {
+    const lines = files[file].split(/\r?\n/);
+    let i = 0;
+    while (i < lines.length) {
+      const m = lines[i].match(/^(\d{4}-\d{2}-\d{2})\s+([*!])\s*(.*)$/);
+      if (!m) {
+        i++;
+        continue;
+      }
+      const date = m[1];
+      const rest = m[3];
+      const quotes = [...rest.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((q) =>
+        q[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\")
+      );
+      const payee = quotes.length >= 2 ? quotes[0] : "";
+      const narration = quotes.length >= 2 ? quotes[1] : (quotes[0] ?? "");
+
+      const startLine = i;
+      let endLine = i;
+      let clientId: string | undefined;
+      let sourceId: string | undefined;
+      const accounts: string[] = [];
+
+      i++;
+      while (i < lines.length) {
+        const ln = lines[i];
+        if (/^\s+\S/.test(ln)) {
+          endLine = i;
+          const mCid = ln.match(/^\s+client_id:\s*"([^"]+)"/);
+          if (mCid) clientId = mCid[1];
+          const mSid = ln.match(/^\s+source_id:\s*"([^"]+)"/);
+          if (mSid) sourceId = mSid[1];
+          const mAcc = ln.match(/^\s+((?:Assets|Liabilities|Equity|Income|Expenses):[A-Za-z0-9:_-]+)/);
+          if (mAcc) accounts.push(mAcc[1]);
+          i++;
+        } else {
+          break;
+        }
+      }
+      blocks.push({ file, startLine, endLine, date, payee, narration, clientId, sourceId, accounts });
+    }
+  }
+  return blocks;
+}
+
+function locateRawTxBlock(files: Record<string, string>, compiled: CompiledLedger, targetTx: NormalizedTx): RawTxBlock | null {
+  const blocks = scanRawTransactionBlocks(files);
+  if (targetTx.clientId) {
+    const exact = blocks.find((b) => b.clientId === targetTx.clientId);
+    if (exact) return exact;
+  }
+  if (targetTx.sourceId) {
+    const exact = blocks.find((b) => b.sourceId === targetTx.sourceId);
+    if (exact) return exact;
+  }
+  const sigOf = (date: string, payee: string, narration: string, accs: string[]) =>
+    `${date}|${payee}|${narration}|${accs.join(",")}`;
+  const targetSig = sigOf(targetTx.date, targetTx.payee, targetTx.narration, targetTx.postings.map((p) => p.account));
+  const sameInCompiled = compiled.txs.filter(
+    (t) => sigOf(t.date, t.payee, t.narration, t.postings.map((p) => p.account)) === targetSig
+  );
+  const occurrenceIdx = Math.max(0, sameInCompiled.findIndex((t) => t.id === targetTx.id));
+  const candidates = blocks.filter((b) => sigOf(b.date, b.payee, b.narration, b.accounts) === targetSig);
+  return candidates[occurrenceIdx] ?? candidates[0] ?? null;
+}
+
+function removeLinesClean(content: string, startLine: number, endLine: number): string {
+  const lines = content.split(/\r?\n/);
+  lines.splice(startLine, endLine - startLine + 1);
+  // Collapse triple+ consecutive blank lines cleanly
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+}
+
+function replaceLinesClean(content: string, startLine: number, endLine: number, replacement: string): string {
+  const lines = content.split(/\r?\n/);
+  const repLines = replacement.trim().split(/\r?\n/);
+  lines.splice(startLine, endLine - startLine + 1, ...repLines);
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+}
+
+export async function updateTransaction(
+  input: { id: string; clientId?: string; entry: StructuredTxInput; periodKey?: string },
+  book: BookKey = "real"
+): Promise<{ ok: true; snapshot: MobileSnapshot } | { ok: false; error: string }> {
+  return withBookLock(book, async () => {
+    const wasm = await getWasm();
+    const compiled = await compileLedger(book);
+    const target = (input.clientId ? compiled.txs.find((t) => t.clientId === input.clientId) : null)
+      ?? compiled.txs.find((t) => t.id === input.id);
+    if (!target) return { ok: false, error: "未找到对应流水记录，请刷新后重试" };
+    if (target.isOpening) return { ok: false, error: "期初建账快照不可在流水页直接修改" };
+
+    const origFreeze = checkDateFrozen(target.date, book);
+    if (origFreeze) return { ok: false, error: origFreeze };
+    const newFreeze = checkDateFrozen(input.entry.date, book);
+    if (newFreeze) return { ok: false, error: newFreeze };
+
+    const files = loadLedgerFiles(book);
+    const block = locateRawTxBlock(files, compiled, target);
+    if (!block) return { ok: false, error: "无法定位账本源文件对应分录块" };
+
+    const built = buildTransactionSnippet({
+      ...input.entry,
+      clientId: block.clientId ?? target.clientId
+    });
+    if (!built.ok) return { ok: false, error: built.error };
+
+    // Preserve source_id metadata if the edited transaction originally came from CSV import
+    let finalSnippet = built.snippet;
+    if (block.sourceId && !finalSnippet.includes("source_id:")) {
+      const sLines = finalSnippet.split("\n");
+      sLines.splice(1, 0, `  source_id: "${block.sourceId}"`);
+      finalSnippet = sLines.join("\n");
+    }
+
+    const isMobileFile = block.file.endsWith("-mobile.beancount");
+    const destFile = isMobileFile ? mobileMonthFileForDate(input.entry.date) : monthFileForDate(input.entry.date);
+    const touchedFiles = new Set<string>([block.file]);
+    let mainChanged = false;
+
+    if (destFile === block.file) {
+      files[block.file] = replaceLinesClean(files[block.file], block.startLine, block.endLine, finalSnippet);
+    } else {
+      files[block.file] = removeLinesClean(files[block.file], block.startLine, block.endLine);
+      files[destFile] = (files[destFile] ?? `; ${destFile}\n`).trimEnd() + "\n\n" + finalSnippet + "\n";
+      touchedFiles.add(destFile);
+      const incLine = `include "${destFile}"`;
+      const curMain = files["main.beancount"] ?? "";
+      if (!curMain.includes(incLine)) {
+        files["main.beancount"] = curMain.trimEnd() + `\n${incLine}\n`;
+        mainChanged = true;
+      }
+    }
+
+    const check = wasm.validateMultiFile(files, "main.beancount");
+    if (!check.valid || check.errors.length > 0) {
+      return { ok: false, error: `修改校验失败：${check.errors.slice(0, 3).map((e) => e.message).join("; ")}` };
+    }
+
+    const ledgerDir = getLedgerDir(book);
+    for (const rel of touchedFiles) {
+      const fullPath = path.join(ledgerDir, rel);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, files[rel], "utf8");
+    }
+    if (mainChanged) {
+      fs.writeFileSync(path.join(ledgerDir, "main.beancount"), files["main.beancount"], "utf8");
+    }
+
+    const snapshot = await buildMobileSnapshot(book, input.periodKey);
+    return { ok: true, snapshot };
+  });
+}
+
+export async function deleteTransaction(
+  input: { id: string; clientId?: string; periodKey?: string },
+  book: BookKey = "real"
+): Promise<{ ok: true; snapshot: MobileSnapshot } | { ok: false; error: string }> {
+  return withBookLock(book, async () => {
+    const wasm = await getWasm();
+    const compiled = await compileLedger(book);
+    const target = (input.clientId ? compiled.txs.find((t) => t.clientId === input.clientId) : null)
+      ?? compiled.txs.find((t) => t.id === input.id);
+    if (!target) return { ok: false, error: "未找到对应流水记录，请刷新后重试" };
+    if (target.isOpening) return { ok: false, error: "期初建账快照不可删除" };
+
+    const freezeErr = checkDateFrozen(target.date, book);
+    if (freezeErr) return { ok: false, error: freezeErr };
+
+    const files = loadLedgerFiles(book);
+    const block = locateRawTxBlock(files, compiled, target);
+    if (!block) return { ok: false, error: "无法定位账本源文件对应分录块" };
+
+    files[block.file] = removeLinesClean(files[block.file], block.startLine, block.endLine);
+
+    const check = wasm.validateMultiFile(files, "main.beancount");
+    if (!check.valid || check.errors.length > 0) {
+      return { ok: false, error: `删除校验失败：${check.errors.slice(0, 3).map((e) => e.message).join("; ")}` };
+    }
+
+    const ledgerDir = getLedgerDir(book);
+    fs.writeFileSync(path.join(ledgerDir, block.file), files[block.file], "utf8");
+
+    const snapshot = await buildMobileSnapshot(book, input.periodKey);
+    return { ok: true, snapshot };
   });
 }

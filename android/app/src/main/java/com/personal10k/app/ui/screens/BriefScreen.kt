@@ -26,15 +26,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -65,6 +77,9 @@ import com.personal10k.app.ui.theme.AppleSegmentedBar
 import com.personal10k.app.ui.theme.CategoryVisuals
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.math.abs
 
@@ -95,16 +110,199 @@ fun BriefScreen(
     plainTerm: Boolean,
     masked: Boolean,
     isSyncing: Boolean,
-    onSyncNow: () -> Unit
+    isMutating: Boolean,
+    onSyncNow: () -> Unit,
+    onSelectPeriod: (String) -> Unit,
+    onClosePeriod: (endDate: String, label: String, onSuccess: () -> Unit) -> Unit,
+    onReopenLastPeriod: (onSuccess: () -> Unit) -> Unit
 ) {
     val palette = LocalP10kPalette.current
     val context = LocalContext.current
     var selectedNode by remember { mutableStateOf<String?>(null) } // null = all, else IS/CI/NW/CF/BS
     var fullSheetNode by remember { mutableStateOf<String?>(null) }
     var overviewMode by remember { mutableStateOf("10K") } // "10K" | "ACCOUNTS"
+    var showPeriodSheet by remember { mutableStateOf(false) }
+    var showCloseDatePicker by remember { mutableStateOf(false) }
+    var showReopenConfirm by remember { mutableStateOf(false) }
+    var closeDate by remember { mutableStateOf(LocalDate.now()) }
+    var closeLabel by remember { mutableStateOf("") }
 
     fun t(std: String, plain: String) = if (plainTerm) plain else std
     fun buildSpec(node: String, snap: MobileSnapshotDto): StatementSpec = buildStatementSpec(node, snap, plainTerm)
+
+    if (showCloseDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = closeDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCloseDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { ms ->
+                        closeDate = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                    }
+                    showCloseDatePicker = false
+                }) { Text("完成") }
+            },
+            dismissButton = { TextButton(onClick = { showCloseDatePicker = false }) { Text("取消") } }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    if (showReopenConfirm) {
+        AlertDialog(
+            onDismissRequest = { showReopenConfirm = false },
+            title = { Text("撤销最近一次冻结？") },
+            text = { Text("将解除最近一次结算锁定并移除该期自动写入的余额快照校验文件，之后可补录或修改历史流水。") },
+            confirmButton = {
+                TextButton(
+                    enabled = !isMutating,
+                    onClick = {
+                        showReopenConfirm = false
+                        onReopenLastPeriod { showPeriodSheet = false }
+                    }
+                ) { Text("确认撤销", color = palette.negative) }
+            },
+            dismissButton = { TextButton(onClick = { showReopenConfirm = false }) { Text("取消") } }
+        )
+    }
+
+    if (showPeriodSheet && snapshot != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showPeriodSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.canvas
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("报告账期", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
+
+                AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+                    snapshot.periods.forEachIndexed { idx, p ->
+                        val active = p.key == snapshot.activePeriodKey
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (active) palette.accentSoft.copy(alpha = 0.5f) else Color.Transparent)
+                                .clickable {
+                                    showPeriodSheet = false
+                                    onSelectPeriod(p.key)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (p.locked) {
+                                Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                text = p.label,
+                                fontSize = 15.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) palette.accent else palette.ink,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (p.startDate.length >= 10 && p.endDate.length >= 10) {
+                                Text(
+                                    text = "${p.startDate.substring(5)} ~ ${p.endDate.substring(5)}",
+                                    style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                                    color = palette.ink2
+                                )
+                            }
+                            if (active) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (idx != snapshot.periods.lastIndex) {
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = palette.border)
+                        }
+                    }
+                }
+
+                Text("主动结算冻结", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
+
+                AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("当前冻结至", fontSize = 14.sp, color = palette.ink2)
+                        Text(
+                            text = snapshot.closedThrough ?: "尚未冻结",
+                            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                            color = if (snapshot.closedThrough != null) palette.accent else palette.ink
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.canvas)
+                            .clickable { showCloseDatePicker = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Text("本次结算截止日", fontSize = 14.sp, color = palette.ink)
+                        }
+                        Text(
+                            text = closeDate.toString(),
+                            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                            color = palette.accent
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = closeLabel,
+                        onValueChange = { closeLabel = it },
+                        label = { Text("报告期名称（选填）") },
+                        placeholder = { Text("例如：2026年12月结") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            onClosePeriod(closeDate.toString(), closeLabel.trim()) {
+                                closeLabel = ""
+                                showPeriodSheet = false
+                            }
+                        },
+                        enabled = !isMutating,
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(13.dp)
+                    ) {
+                        Text(if (isMutating) "正在冻结并写入快照..." else "执行结算冻结", fontWeight = FontWeight.SemiBold)
+                    }
+                    if (snapshot.closedThrough != null) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showReopenConfirm = true },
+                            enabled = !isMutating,
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            shape = RoundedCornerShape(13.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.negative)
+                        ) {
+                            Text("撤销最近一次冻结")
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Fullscreen iOS Modal Bottom Sheet for deep-reading a Form 10-K statement
     if (fullSheetNode != null && snapshot != null) {
@@ -187,21 +385,51 @@ fun BriefScreen(
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = t("股东权益 · 净资产", "当前净身家"),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.ink2
-                        )
-                        Box(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = t("股东权益 · 净资产", "当前净身家"),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.ink2
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (snapshot.valid && snapshot.maxDiff == 0.0) palette.positive else palette.warn)
+                            )
+                        }
+
+                        val activeOpt = snapshot.periods.firstOrNull { it.key == snapshot.activePeriodKey }
+                        Row(
                             modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (snapshot.valid && snapshot.maxDiff == 0.0) palette.positive else palette.warn)
-                        )
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.surface)
+                                .clickable { showPeriodSheet = true }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (activeOpt?.locked == true) {
+                                Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.size(12.dp))
+                            }
+                            Text(
+                                text = snapshot.activePeriodLabel.ifBlank { "本期实时" },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = palette.ink2, modifier = Modifier.size(15.dp))
+                        }
                     }
 
                     Spacer(Modifier.height(2.dp))

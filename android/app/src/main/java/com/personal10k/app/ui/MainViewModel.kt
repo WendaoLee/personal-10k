@@ -60,6 +60,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _masked = MutableStateFlow(creds.isMasked())
     val masked: StateFlow<Boolean> = _masked.asStateFlow()
 
+    private val _accountOrder = MutableStateFlow(creds.getAccountOrder())
+    val accountOrder: StateFlow<List<String>> = _accountOrder.asStateFlow()
+
+    private val _selectedPeriodKey = MutableStateFlow(creds.getSelectedPeriodKey())
+    val selectedPeriodKey: StateFlow<String> = _selectedPeriodKey.asStateFlow()
+
+    private val _isMutating = MutableStateFlow(false)
+    val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
+
     private val _lastSyncTime = MutableStateFlow(creds.getLastSyncTime())
     val lastSyncTime: StateFlow<String?> = _lastSyncTime.asStateFlow()
 
@@ -233,6 +242,163 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         creds.setThemeMode(mode)
     }
 
+    fun updateAccountOrder(order: List<String>) {
+        val clean = order.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        _accountOrder.value = clean
+        creds.setAccountOrder(clean)
+    }
+
+    fun resetAccountOrder() {
+        _accountOrder.value = emptyList()
+        creds.setAccountOrder(emptyList())
+        _banner.value = UiBanner("已恢复默认账户顺序")
+    }
+
+    fun selectPeriod(periodKey: String) {
+        if (_isSyncing.value || _isMutating.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                val snap = repo.switchPeriod(periodKey)
+                _selectedPeriodKey.value = snap.activePeriodKey
+                _lastSyncTime.value = snap.serverTime
+                _authExpired.value = false
+            } catch (e: UnauthorizedException) {
+                _authExpired.value = true
+                _banner.value = UiBanner("设备凭证已失效，请在设置中重新扫码绑定", isError = true)
+            } catch (e: Exception) {
+                _banner.value = UiBanner(e.message ?: "切换账期失败", isError = true)
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    fun closePeriod(endDate: String, label: String, onSuccess: () -> Unit = {}) {
+        if (_isMutating.value) return
+        viewModelScope.launch {
+            _isMutating.value = true
+            try {
+                val snap = repo.closePeriod(endDate, label)
+                _selectedPeriodKey.value = snap.activePeriodKey
+                _lastSyncTime.value = snap.serverTime
+                _authExpired.value = false
+                onSuccess()
+                _banner.value = UiBanner("已冻结至 $endDate 并写入余额快照")
+            } catch (e: UnauthorizedException) {
+                _authExpired.value = true
+                _banner.value = UiBanner("设备凭证已失效，请重新扫码绑定", isError = true)
+            } catch (e: Exception) {
+                _banner.value = UiBanner(e.message ?: "结算冻结失败", isError = true)
+            } finally {
+                _isMutating.value = false
+            }
+        }
+    }
+
+    fun reopenLastPeriod(onSuccess: () -> Unit = {}) {
+        if (_isMutating.value) return
+        viewModelScope.launch {
+            _isMutating.value = true
+            try {
+                val snap = repo.reopenLastPeriod()
+                _selectedPeriodKey.value = snap.activePeriodKey
+                _lastSyncTime.value = snap.serverTime
+                _authExpired.value = false
+                onSuccess()
+                _banner.value = UiBanner("已撤销最近一次结算冻结")
+            } catch (e: UnauthorizedException) {
+                _authExpired.value = true
+                _banner.value = UiBanner("设备凭证已失效，请重新扫码绑定", isError = true)
+            } catch (e: Exception) {
+                _banner.value = UiBanner(e.message ?: "撤销冻结失败", isError = true)
+            } finally {
+                _isMutating.value = false
+            }
+        }
+    }
+
+    fun updateSyncedTx(
+        id: String,
+        clientId: String?,
+        date: String,
+        type: String,
+        payee: String,
+        memo: String,
+        amount: Double,
+        category: String,
+        payAccount: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isMutating.value) return
+        viewModelScope.launch {
+            _isMutating.value = true
+            try {
+                val snap = repo.updateSyncedTransaction(
+                    id = id,
+                    clientId = clientId,
+                    periodKey = _selectedPeriodKey.value,
+                    date = date,
+                    type = type,
+                    payee = payee,
+                    memo = memo,
+                    amount = amount,
+                    category = category,
+                    payAccount = payAccount
+                )
+                _lastSyncTime.value = snap.serverTime
+                _authExpired.value = false
+                onSuccess()
+                _banner.value = UiBanner("已修改流水并更新报表")
+            } catch (e: UnauthorizedException) {
+                _authExpired.value = true
+                _banner.value = UiBanner("设备凭证已失效，请重新扫码绑定", isError = true)
+            } catch (e: Exception) {
+                _banner.value = UiBanner(e.message ?: "修改失败", isError = true)
+            } finally {
+                _isMutating.value = false
+            }
+        }
+    }
+
+    fun deleteSyncedTx(id: String, clientId: String?, onSuccess: () -> Unit = {}) {
+        if (_isMutating.value) return
+        viewModelScope.launch {
+            _isMutating.value = true
+            try {
+                val snap = repo.deleteSyncedTransaction(
+                    id = id,
+                    clientId = clientId,
+                    periodKey = _selectedPeriodKey.value
+                )
+                _lastSyncTime.value = snap.serverTime
+                _authExpired.value = false
+                onSuccess()
+                _banner.value = UiBanner("已删除该笔流水")
+            } catch (e: UnauthorizedException) {
+                _authExpired.value = true
+                _banner.value = UiBanner("设备凭证已失效，请重新扫码绑定", isError = true)
+            } catch (e: Exception) {
+                _banner.value = UiBanner(e.message ?: "删除失败", isError = true)
+            } finally {
+                _isMutating.value = false
+            }
+        }
+    }
+
+    fun updatePendingEntry(entry: PendingEntryEntity, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                repo.updatePendingEntry(entry)
+                onSuccess()
+                _banner.value = UiBanner("已更新草稿并尝试同步")
+                syncNow(silent = true)
+            } catch (e: Exception) {
+                _banner.value = UiBanner("更新草稿失败：${e.message}", isError = true)
+            }
+        }
+    }
+
     fun pairByPassword(serverUrl: String, password: String) {
         if (_isPairing.value) return
         if (serverUrl.isBlank() || password.isBlank()) {
@@ -310,7 +476,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSyncing.value = true
             try {
-                val out = repo.syncNow()
+                val out = repo.syncNow(periodKey = _selectedPeriodKey.value)
                 _lastSyncTime.value = out.serverTime.ifBlank { creds.getLastSyncTime() }
                 _authExpired.value = false
                 if (!silent || out.rejectedCount > 0) {

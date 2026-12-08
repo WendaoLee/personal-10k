@@ -116,6 +116,22 @@ class CredentialStore(context: Context) {
         uiPrefs.edit().putLong(KEY_LAST_UPDATE_CHECK, ms).apply()
     }
 
+    fun getAccountOrder(): List<String> {
+        val raw = uiPrefs.getString(KEY_ACCOUNT_ORDER, null).orEmpty()
+        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    fun setAccountOrder(order: List<String>) {
+        val clean = order.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        uiPrefs.edit().putString(KEY_ACCOUNT_ORDER, clean.joinToString("\n")).apply()
+    }
+
+    fun getSelectedPeriodKey(): String = uiPrefs.getString(KEY_SELECTED_PERIOD, "LIVE").orEmpty().ifBlank { "LIVE" }
+
+    fun setSelectedPeriodKey(key: String) {
+        uiPrefs.edit().putString(KEY_SELECTED_PERIOD, key.ifBlank { "LIVE" }).apply()
+    }
+
     companion object {
         private const val SECURE_FILE = "p10k_secure_creds"
         private const val KEY_SERVER_URL = "server_url"
@@ -127,5 +143,7 @@ class CredentialStore(context: Context) {
         private const val KEY_MASKED = "masked"
         private const val KEY_LAST_SYNC = "last_sync"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
+        private const val KEY_ACCOUNT_ORDER = "account_order"
+        private const val KEY_SELECTED_PERIOD = "selected_period"
     }
 }

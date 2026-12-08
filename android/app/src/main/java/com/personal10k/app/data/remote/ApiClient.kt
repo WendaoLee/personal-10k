@@ -111,10 +111,11 @@ class ApiClient {
         baseUrl: String,
         deviceToken: String,
         entries: List<SyncEntryDto>,
+        period: String? = null,
         book: String = "real"
     ): SyncResponseDto = withContext(Dispatchers.IO) {
         val url = "${normalizeBaseUrl(baseUrl)}/api/sync?book=$book"
-        val payload = json.encodeToString(SyncRequestDto(entries = entries))
+        val payload = json.encodeToString(SyncRequestDto(entries = entries, period = period))
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $deviceToken")
@@ -129,6 +130,119 @@ class ApiClient {
                 throw ApiException(extractError(text, "同步失败 (${resp.code})"))
             }
             json.decodeFromString(text)
+        }
+    }
+
+    suspend fun fetchSnapshot(
+        baseUrl: String,
+        deviceToken: String,
+        period: String? = null,
+        book: String = "real"
+    ): MobileSnapshotDto = withContext(Dispatchers.IO) {
+        val pq = if (!period.isNullOrBlank()) "&period=${java.net.URLEncoder.encode(period, "UTF-8")}" else ""
+        val url = "${normalizeBaseUrl(baseUrl)}/api/mobile/snapshot?book=$book$pq"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw UnauthorizedException(extractError(text, "设备凭证已失效或被吊销"))
+            if (!resp.isSuccessful) throw ApiException(extractError(text, "获取快照失败 (${resp.code})"))
+            val parsed = json.decodeFromString<MutationResponseDto>(text)
+            parsed.snapshot ?: throw ApiException(parsed.error ?: "服务器未返回账本快照")
+        }
+    }
+
+    suspend fun closePeriod(
+        baseUrl: String,
+        deviceToken: String,
+        endDate: String,
+        label: String = "",
+        book: String = "real"
+    ): MobileSnapshotDto = withContext(Dispatchers.IO) {
+        val url = "${normalizeBaseUrl(baseUrl)}/api/periods/close?book=$book"
+        val payload = json.encodeToString(ClosePeriodRequestDto(endDate = endDate, label = label))
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .post(payload.toRequestBody(mediaType))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw UnauthorizedException(extractError(text, "设备凭证已失效或被吊销"))
+            if (!resp.isSuccessful) throw ApiException(extractError(text, "结算冻结失败 (${resp.code})"))
+            val parsed = json.decodeFromString<MutationResponseDto>(text)
+            if (!parsed.ok || parsed.snapshot == null) throw ApiException(parsed.error ?: "结算冻结失败")
+            parsed.snapshot
+        }
+    }
+
+    suspend fun reopenLastPeriod(
+        baseUrl: String,
+        deviceToken: String,
+        book: String = "real"
+    ): MobileSnapshotDto = withContext(Dispatchers.IO) {
+        val url = "${normalizeBaseUrl(baseUrl)}/api/periods/reopen?book=$book"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .post("{}".toRequestBody(mediaType))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw UnauthorizedException(extractError(text, "设备凭证已失效或被吊销"))
+            if (!resp.isSuccessful) throw ApiException(extractError(text, "撤销冻结失败 (${resp.code})"))
+            val parsed = json.decodeFromString<MutationResponseDto>(text)
+            if (!parsed.ok || parsed.snapshot == null) throw ApiException(parsed.error ?: "撤销冻结失败")
+            parsed.snapshot
+        }
+    }
+
+    suspend fun updateTransaction(
+        baseUrl: String,
+        deviceToken: String,
+        request: UpdateTxRequestDto,
+        book: String = "real"
+    ): MobileSnapshotDto = withContext(Dispatchers.IO) {
+        val url = "${normalizeBaseUrl(baseUrl)}/api/tx/update?book=$book"
+        val payload = json.encodeToString(request)
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .post(payload.toRequestBody(mediaType))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw UnauthorizedException(extractError(text, "设备凭证已失效或被吊销"))
+            if (!resp.isSuccessful) throw ApiException(extractError(text, "修改流水失败 (${resp.code})"))
+            val parsed = json.decodeFromString<MutationResponseDto>(text)
+            if (!parsed.ok || parsed.snapshot == null) throw ApiException(parsed.error ?: "修改流水失败")
+            parsed.snapshot
+        }
+    }
+
+    suspend fun deleteTransaction(
+        baseUrl: String,
+        deviceToken: String,
+        request: DeleteTxRequestDto,
+        book: String = "real"
+    ): MobileSnapshotDto = withContext(Dispatchers.IO) {
+        val url = "${normalizeBaseUrl(baseUrl)}/api/tx/delete?book=$book"
+        val payload = json.encodeToString(request)
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .post(payload.toRequestBody(mediaType))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw UnauthorizedException(extractError(text, "设备凭证已失效或被吊销"))
+            if (!resp.isSuccessful) throw ApiException(extractError(text, "删除流水失败 (${resp.code})"))
+            val parsed = json.decodeFromString<MutationResponseDto>(text)
+            if (!parsed.ok || parsed.snapshot == null) throw ApiException(parsed.error ?: "删除流水失败")
+            parsed.snapshot
         }
     }
 }

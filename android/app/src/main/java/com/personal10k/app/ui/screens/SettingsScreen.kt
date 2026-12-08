@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,11 +28,15 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Reorder
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,14 +66,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal10k.app.BuildConfig
 import com.personal10k.app.R
+import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.security.PairedCredentials
 import com.personal10k.app.data.security.ThemeMode
 import com.personal10k.app.ui.UpdateUiState
 import com.personal10k.app.ui.pairing.QrScannerDialog
+import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleIconBadge
 import com.personal10k.app.ui.theme.AppleSectionHeader
@@ -88,11 +98,15 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     plainTerm: Boolean,
     masked: Boolean,
+    accounts: List<AccountCacheEntity>,
+    accountOrder: List<String>,
     updateState: UpdateUiState,
     onSyncNow: () -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
     onTogglePlainTerm: () -> Unit,
     onToggleMask: () -> Unit,
+    onUpdateAccountOrder: (List<String>) -> Unit,
+    onResetAccountOrder: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdateSheet: () -> Unit,
@@ -107,6 +121,16 @@ fun SettingsScreen(
 
     var showScanner by remember { mutableStateOf(false) }
     var showUnbindDialog by remember { mutableStateOf(false) }
+    var showOrderSheet by remember { mutableStateOf(false) }
+
+    val orderableAccounts = remember(accounts, accountOrder) {
+        val base = accounts.filter { it.row in setOf("A_CASH", "A_MMF", "L_CC", "L_PAYABLE", "A_SHORT_INV", "A_EQUITY") }
+        if (accountOrder.isEmpty()) base
+        else {
+            val rank = accountOrder.withIndex().associate { it.value to it.index }
+            base.sortedWith(compareBy<AccountCacheEntity> { rank[it.account] ?: Int.MAX_VALUE })
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
@@ -134,6 +158,112 @@ fun SettingsScreen(
             },
             onDismiss = { showScanner = false }
         )
+    }
+
+    if (showOrderSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showOrderSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.canvas
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("账户默认顺序", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                    if (accountOrder.isNotEmpty()) {
+                        TextButton(onClick = onResetAccountOrder) { Text("恢复默认") }
+                    }
+                }
+                AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                        itemsIndexed(orderableAccounts, key = { _, it -> it.account }) { idx, acc ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AccountBadge(account = acc.account, name = acc.name, row = acc.row, size = 34.dp, cornerRadius = 9.dp)
+                                Text(
+                                    text = acc.name.substringBefore("（").substringBefore("(").trim().ifEmpty { acc.name },
+                                    fontSize = 15.sp,
+                                    fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (idx == 0) palette.accent else palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(palette.canvas)
+                                                .clickable {
+                                                    val cur = orderableAccounts.map { it.account }.toMutableList()
+                                                    val moved = cur.removeAt(idx)
+                                                    cur.add(0, moved)
+                                                    onUpdateAccountOrder(cur)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.VerticalAlignTop, contentDescription = "设为默认", tint = palette.accent, modifier = Modifier.size(16.dp))
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(palette.canvas)
+                                                .clickable {
+                                                    val cur = orderableAccounts.map { it.account }.toMutableList()
+                                                    val moved = cur.removeAt(idx)
+                                                    cur.add(idx - 1, moved)
+                                                    onUpdateAccountOrder(cur)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "上移", tint = palette.ink2, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (idx < orderableAccounts.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(palette.canvas)
+                                                .clickable {
+                                                    val cur = orderableAccounts.map { it.account }.toMutableList()
+                                                    val moved = cur.removeAt(idx)
+                                                    cur.add(idx + 1, moved)
+                                                    onUpdateAccountOrder(cur)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "下移", tint = palette.ink2, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            if (idx != orderableAccounts.lastIndex) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 62.dp), thickness = 0.5.dp, color = palette.border)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showUnbindDialog) {
@@ -337,6 +467,15 @@ fun SettingsScreen(
                         }
                     }
                 }
+                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+                SettingsActionRow(
+                    icon = Icons.Rounded.Reorder,
+                    badgeColor = palette.teal,
+                    title = "账户默认顺序",
+                    trailingText = orderableAccounts.firstOrNull()?.name?.substringBefore("（")?.substringBefore("(")?.trim(),
+                    showChevron = true,
+                    onClick = { showOrderSheet = true }
+                )
             }
         }
 

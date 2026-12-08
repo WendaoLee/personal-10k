@@ -24,15 +24,21 @@ import {
   appendToLedgerFile,
   buildFullReport,
   buildMobileSnapshot,
+  checkDateFrozen,
+  closePeriod,
   compileLedger,
+  deleteTransaction,
   drillByRows,
   getNotesPath,
   getWasm,
   loadLedgerFiles,
+  loadPeriodsState,
   monthFileForDate,
   normalizeBook,
+  reopenLastPeriod,
   runBql,
   syncMobileEntries,
+  updateTransaction,
   withBookLock,
   type MobileSyncEntry
 } from "./engine";
@@ -183,24 +189,75 @@ const server = Bun.serve({
         return json({ ok, devices: listDevices() }, ok ? 200 : 404);
       }
 
-      // Mobile snapshot & idempotent sync endpoints
+      // Mobile snapshot, idempotent sync, period closing & transaction edit/delete endpoints
       if (req.method === "GET" && pathname === "/api/mobile/snapshot") {
-        return json({ ok: true, snapshot: await buildMobileSnapshot(book) });
+        const period = url.searchParams.get("period") || undefined;
+        return json({ ok: true, snapshot: await buildMobileSnapshot(book, period) });
       }
 
       if (req.method === "POST" && pathname === "/api/sync") {
-        const body = (await req.json().catch(() => ({}))) as { entries?: MobileSyncEntry[] };
+        const body = (await req.json().catch(() => ({}))) as { entries?: MobileSyncEntry[]; period?: string };
         const entries = Array.isArray(body.entries) ? body.entries : [];
         if (entries.length > 500) {
           return json({ ok: false, error: "单次同步最多 500 笔记录" }, 400);
         }
-        const res = await syncMobileEntries(entries, book);
+        const res = await syncMobileEntries(entries, book, body.period);
         return json({ ok: true, ...res });
+      }
+
+      if (req.method === "GET" && pathname === "/api/periods") {
+        return json({ ok: true, ...loadPeriodsState(book) });
+      }
+
+      if (req.method === "POST" && pathname === "/api/periods/close") {
+        const body = (await req.json().catch(() => ({}))) as { endDate?: string; label?: string };
+        const res = await closePeriod({ endDate: body.endDate || "", label: body.label }, book);
+        return json(res, res.ok ? 200 : 400);
+      }
+
+      if (req.method === "POST" && pathname === "/api/periods/reopen") {
+        const res = await reopenLastPeriod(book);
+        return json(res, res.ok ? 200 : 400);
+      }
+
+      if (req.method === "POST" && pathname === "/api/tx/update") {
+        const body = (await req.json().catch(() => ({}))) as StructuredTxInput & {
+          id?: string;
+          clientId?: string;
+          period?: string;
+        };
+        if (!body.id && !body.clientId) return json({ ok: false, error: "缺少流水 ID" }, 400);
+        const res = await updateTransaction(
+          {
+            id: body.id || "",
+            clientId: body.clientId,
+            periodKey: body.period,
+            entry: {
+              date: body.date,
+              type: body.type,
+              payee: body.payee,
+              memo: body.memo,
+              amount: body.amount,
+              category: body.category,
+              payAccount: body.payAccount
+            }
+          },
+          book
+        );
+        return json(res, res.ok ? 200 : 400);
+      }
+
+      if (req.method === "POST" && pathname === "/api/tx/delete") {
+        const body = (await req.json().catch(() => ({}))) as { id?: string; clientId?: string; period?: string };
+        if (!body.id && !body.clientId) return json({ ok: false, error: "缺少流水 ID" }, 400);
+        const res = await deleteTransaction({ id: body.id || "", clientId: body.clientId, periodKey: body.period }, book);
+        return json(res, res.ok ? 200 : 400);
       }
 
       // Desktop 10-K report & ledger APIs
       if (req.method === "GET" && pathname === "/api/report") {
-        return json(await buildFullReport(book));
+        const period = url.searchParams.get("period") || undefined;
+        return json(await buildFullReport(book, period));
       }
 
       if (req.method === "GET" && pathname === "/api/drill") {
@@ -235,6 +292,8 @@ const server = Bun.serve({
 
       if (req.method === "POST" && pathname === "/api/transactions") {
         const body = (await req.json()) as StructuredTxInput;
+        const freezeErr = checkDateFrozen(body.date, book);
+        if (freezeErr) return json({ ok: false, error: freezeErr }, 409);
         const built = buildTransactionSnippet(body);
         if (!built.ok) return json({ ok: false, error: built.error }, 400);
         const res = await appendToLedgerFile(monthFileForDate(body.date), built.snippet, book);
@@ -268,6 +327,10 @@ const server = Bun.serve({
         const body = (await req.json()) as { drafts: DraftTransaction[] };
         const chosen = (body.drafts || []).filter((d) => d.selected);
         if (chosen.length === 0) return json({ ok: false, error: "未勾选任何记录" }, 400);
+        for (const d of chosen) {
+          const freezeErr = checkDateFrozen(d.date, book);
+          if (freezeErr) return json({ ok: false, error: `导入记录 ${d.date} 被拦截：${freezeErr}` }, 409);
+        }
 
         const byFile = new Map<string, DraftTransaction[]>();
         for (const d of chosen) {

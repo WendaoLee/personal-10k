@@ -6,11 +6,16 @@ import {
   SAMPLES_DIR,
   buildFullReport,
   buildMobileSnapshot,
+  closePeriod,
   compileLedger,
+  deleteTransaction,
   drillByRows,
   getWasm,
   loadLedgerFiles,
-  runBql
+  reopenLastPeriod,
+  runBql,
+  syncMobileEntries,
+  updateTransaction
 } from "./engine";
 import { decodeCsvBytes, previewCsvImports, serializeDraftToBeancount } from "./importer";
 import { generateQrSvg } from "./qr";
@@ -177,4 +182,109 @@ const drill = await drillByRows(["A_MMF"], checkBook);
 const bql = await runBql("SELECT count(position) WHERE account ~ '^Assets'", checkBook);
 console.log(`Drill A_MMF (${checkBook}): count=${drill.count}, drSum=${drill.drSum}`);
 console.log(`BQL Assets rows (${checkBook}): ${JSON.stringify(bql.rows)}`);
+
+// Verify isolated period close (mandatory balance assertions), freeze enforcement, tx update/delete, and reopen
+const tmpLedgerDir = fs.mkdtempSync(path.join(os.tmpdir(), "p10k-period-test-"));
+try {
+  fs.cpSync(path.join(PROJECT_ROOT, hasRealBook ? "ledger" : "ledger-demo"), tmpLedgerDir, { recursive: true });
+  process.env.P10K_LEDGER_DIR = tmpLedgerDir;
+
+  // 1. Sync a fresh entry
+  const s1 = await syncMobileEntries([
+    {
+      clientId: "cid-edit-test-1",
+      date: "2026-12-10",
+      type: "expense",
+      payee: "测试咖啡",
+      memo: "美式",
+      amount: 28.5,
+      category: "Expenses:Living:Food",
+      payAccount: hasRealBook ? "Assets:Cash:CMB:ZhaoZhaoBao" : "Assets:Cash:CMB"
+    }
+  ]);
+  if (s1.syncedIds.length !== 1) throw new Error("Sync failed in period test");
+
+  // 2. Edit that entry (amount + date + memo)
+  const targetTx = s1.snapshot.recentTxs.find((t) => t.clientId === "cid-edit-test-1");
+  if (!targetTx || !targetTx.editable) throw new Error("Synced tx should be editable");
+  const u1 = await updateTransaction({
+    id: targetTx.id,
+    clientId: targetTx.clientId,
+    entry: {
+      date: "2026-12-12",
+      type: "expense",
+      payee: "测试咖啡",
+      memo: "拿铁(改)",
+      amount: 35.0,
+      category: "Expenses:Living:Food",
+      payAccount: hasRealBook ? "Assets:Cash:CMB:ZhaoZhaoBao" : "Assets:Cash:CMB"
+    }
+  });
+  if (!u1.ok) throw new Error("Update failed: " + u1.error);
+  const editedTx = u1.snapshot.recentTxs.find((t) => t.clientId === "cid-edit-test-1");
+  if (!editedTx || editedTx.amount !== 35 || editedTx.date !== "2026-12-12") {
+    throw new Error("Edited tx fields mismatch");
+  }
+
+  // 3. Freeze period through 2026-12-31 (mandatory balance assertions)
+  const closed = await closePeriod({ endDate: "2026-12-31", label: "2026年12月结" });
+  if (!closed.ok) throw new Error("closePeriod failed: " + closed.error);
+  if (closed.period.assertionCount < 3) throw new Error("Expected balance assertions written");
+  if (!fs.existsSync(path.join(tmpLedgerDir, closed.period.balanceFile))) throw new Error("Balance file missing");
+
+  // 4. Verify frozen period rejects edits, deletes, and backdated syncs
+  const blockedEdit = await updateTransaction({
+    id: editedTx.id,
+    clientId: editedTx.clientId,
+    entry: {
+      date: "2026-12-12",
+      type: "expense",
+      payee: "测试咖啡",
+      memo: "非法篡改",
+      amount: 99.0,
+      category: "Expenses:Living:Food",
+      payAccount: hasRealBook ? "Assets:Cash:CMB:ZhaoZhaoBao" : "Assets:Cash:CMB"
+    }
+  });
+  if (blockedEdit.ok) throw new Error("Frozen period edit MUST be rejected");
+
+  const blockedDel = await deleteTransaction({ id: editedTx.id, clientId: editedTx.clientId });
+  if (blockedDel.ok) throw new Error("Frozen period delete MUST be rejected");
+
+  const blockedSync = await syncMobileEntries([
+    {
+      clientId: "cid-frozen-backdate",
+      date: "2026-12-20",
+      type: "expense",
+      payee: "回溯",
+      memo: "冻结拦截",
+      amount: 10,
+      category: "Expenses:Living:Food",
+      payAccount: hasRealBook ? "Assets:Cash:CMB:ZhaoZhaoBao" : "Assets:Cash:CMB"
+    }
+  ]);
+  if (blockedSync.rejected.length !== 1) throw new Error("Frozen period sync MUST be rejected");
+
+  // 5. Verify period view snapshot balances for both LIVE and closed period
+  const snapClosed = await buildMobileSnapshot("real", closed.period.id);
+  const snapLive = await buildMobileSnapshot("real", "LIVE");
+  if (snapClosed.maxDiff !== 0 || snapLive.maxDiff !== 0) {
+    throw new Error(`Period snapshot imbalance: closed=${snapClosed.maxDiff} live=${snapLive.maxDiff}`);
+  }
+
+  // 6. Reopen last period -> deletes balance file and unlocks editing/deleting
+  const reopened = await reopenLastPeriod();
+  if (!reopened.ok) throw new Error("reopenLastPeriod failed: " + reopened.error);
+  if (fs.existsSync(path.join(tmpLedgerDir, closed.period.balanceFile))) {
+    throw new Error("Balance assertion file should be removed on reopen");
+  }
+  const delOk = await deleteTransaction({ id: editedTx.id, clientId: editedTx.clientId });
+  if (!delOk.ok) throw new Error("Delete after reopen failed: " + delOk.error);
+
+  console.log(`Period close (${closed.period.assertionCount} balance assertions) + freeze guard + tx edit/delete + reopen check: OK`);
+} finally {
+  delete process.env.P10K_LEDGER_DIR;
+  fs.rmSync(tmpLedgerDir, { recursive: true, force: true });
+}
+
 console.log("\nALL VERIFICATION CHECKS PASSED.");

@@ -543,6 +543,7 @@
         <span class="brand-status" id="brandStatus"><span class="status-dot"></span><span id="brandStatusText">...</span></span>
       </div>
       <div class="top-actions">
+        <button class="pill-btn" id="topPeriodBtn" title="切换报告账期与主动结算冻结"><span id="topPeriodText">账期 · 结算</span><span class="caret">&#9662;</span></button>
         <button class="pill-btn" id="topTermBtn" title="一键切换标准财报术语与生活白话">标准术语</button>
         <button class="pill-btn" id="topGlossaryBtn">对照表</button>
         <button class="pill-btn" id="topViewBtn"><span id="topViewText">10-K &middot; 千元</span><span class="caret">&#9662;</span></button>
@@ -628,6 +629,22 @@
         </div>
       </div>
       <div class="modal-body" id="glossaryBody"></div>
+    </section>
+  </div>
+
+  <!-- Period Selection & Active Settlement Freeze Modal -->
+  <div class="modal-backdrop" id="periodModal" aria-hidden="true">
+    <section class="float-sheet depth-1 modal-sheet pair-sheet" role="dialog" aria-modal="true" aria-label="账期切换与主动结算冻结">
+      <div class="sheet-bar">
+        <div class="sheet-title-group">
+          <span class="level-label">CLOSE</span>
+          <span class="sheet-title">报告账期与结算冻结</span>
+        </div>
+        <div class="sheet-controls">
+          <button class="close-btn" id="btnClosePeriodModal" aria-label="关闭">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body" id="periodBody"></div>
     </section>
   </div>
 
@@ -761,6 +778,7 @@
     termMode: localStorage.getItem("p10k_term") || "std", // "std" | "plain"
     book: localStorage.getItem("p10k_book") || "real",
     mode: "10K",
+    periodKey: "",
     unit: 1,
     ashare: false,
     showYoY: true,
@@ -892,13 +910,35 @@
   }
 
   async function refreshReport() {
-    state.report = await api("/api/report");
+    const pq = state.periodKey ? `?period=${encodeURIComponent(state.periodKey)}` : "";
+    state.report = await api(`/api/report${pq}`);
     if (state.report.fileNames && !state.report.fileNames.includes(state.sourceFile)) {
       state.sourceFile = state.report.fileNames.includes("opening.beancount") ? "opening.beancount" : (state.report.fileNames[0] || "main.beancount");
     }
     if (state.activeTab === "LEDGER") await fetchLedger();
     if (state.activeTab === "SOURCE") await fetchSource(state.sourceFile);
     render();
+  }
+
+  function getActiveFlows(r) {
+    if (state.periodKey && r.selectedPeriodFlow) return [r.selectedPeriodFlow];
+    return state.mode === "10K" ? r.annualFlows : r.quarterFlows;
+  }
+
+  function getActiveBsCols(r) {
+    if (state.periodKey && r.selectedPeriodFlow) {
+      const f = r.selectedPeriodFlow;
+      return [
+        { title: f.endDate, d: f.b1 },
+        { title: `${f.prevDate} 期初`, d: f.b0 }
+      ];
+    }
+    return r.bsCols;
+  }
+
+  function getActiveBsEnd(r) {
+    if (state.periodKey && r.selectedPeriodFlow) return r.selectedPeriodFlow.b1;
+    return r.bsLatest;
   }
 
   async function fetchLedger() {
@@ -941,15 +981,15 @@
     const selN = state.selectedNode;
     const selW = state.selectedWire;
     const is10K = state.mode === "10K";
-    const flows = is10K ? r.annualFlows : r.quarterFlows;
+    const flows = getActiveFlows(r);
     const curFlow = flows[0];
     const inc = curFlow.inc;
     const cf = curFlow.cf;
     const bPrev = curFlow.b0;
-    const bEnd = r.bsLatest;
+    const bEnd = getActiveBsEnd(r);
     const nonCashDelta = -(cf.cfi + cf.cff);
-    const fTag = is10K ? `${r.annualFlows.length}Y` : r.qLabel;
-    const bsTag = `${r.bsCols.length}P`;
+    const fTag = state.periodKey ? curFlow.title : (is10K ? `${r.annualFlows.length}Y` : r.qLabel);
+    const bsTag = `${getActiveBsCols(r).length}P`;
 
     const wStyle = (id, roleMap) => {
       if (selW) {
@@ -1132,7 +1172,7 @@
   }
 
   function buildIS(r) {
-    const flows = state.mode === "10K" ? r.annualFlows : r.quarterFlows;
+    const flows = getActiveFlows(r);
     const cols = flows.map(f => ({ title: f.title, d: f.inc }));
     const V = fn => cols.map(c => fn(c.d));
     const dr = (key, label, rows, isStop = false) => ({ key, label, rows, isStop });
@@ -1178,7 +1218,7 @@
   }
 
   function buildCI(r) {
-    const flows = state.mode === "10K" ? r.annualFlows : r.quarterFlows;
+    const flows = getActiveFlows(r);
     const cols = flows.map(f => ({ title: f.title, d: f.inc }));
     const V = fn => cols.map(c => fn(c.d));
     return renderFinTable(cols, [
@@ -1191,7 +1231,7 @@
   }
 
   function buildBS(r) {
-    const cols = r.bsCols;
+    const cols = getActiveBsCols(r);
     const f = r.features;
     const V = fn => cols.map(c => fn(c.d));
     const dr = (key, label, rows, isStop = false) => ({ key, label, rows, isStop });
@@ -1242,7 +1282,7 @@
   }
 
   function buildCF(r) {
-    const flows = state.mode === "10K" ? r.annualFlows : r.quarterFlows;
+    const flows = getActiveFlows(r);
     const cols = flows.map(f => ({ title: f.title, d: f.cf }));
     const feat = r.features;
     const V = fn => cols.map(c => fn(c.d));
@@ -1281,7 +1321,7 @@
   }
 
   function buildNW(r) {
-    const flows = state.mode === "10K" ? r.annualFlows : r.quarterFlows;
+    const flows = getActiveFlows(r);
     const cols = flows.map(f => ({ title: f.title, b0: f.b0, b1: f.b1, inc: f.inc }));
     const V = fn => cols.map(c => fn(c));
     return renderFinTable(cols, [
@@ -1877,11 +1917,26 @@
       openDrill(WIRE_DRILL[wid]);
     }));
 
+    // Update period pill label in topbar
+    const pTxt = document.getElementById("topPeriodText");
+    if (pTxt) {
+      if (state.periodKey && r.selectedPeriodFlow) {
+        pTxt.textContent = r.selectedPeriodFlow.locked
+          ? `${r.selectedPeriodFlow.title} [已冻结]`
+          : r.selectedPeriodFlow.title;
+      } else if (r.periodsState?.closedThrough) {
+        pTxt.textContent = `已冻结 ${r.periodsState.closedThrough}`;
+      } else {
+        pTxt.textContent = "账期 · 结算";
+      }
+    }
+
     // KPI (dynamic, zero-safe)
-    const flows = state.mode === "10K" ? r.annualFlows : r.quarterFlows;
+    const flows = getActiveFlows(r);
     const curF = flows[0];
-    const bEnd = r.bsLatest;
-    const bPrev = r.bsCols[1]?.d;
+    const bEnd = getActiveBsEnd(r);
+    const activeBsCols = getActiveBsCols(r);
+    const bPrev = activeBsCols[1]?.d;
     const nwBadge = bPrev && bPrev.TOTAL_EQUITY > 0
       ? `${bEnd.TOTAL_EQUITY >= bPrev.TOTAL_EQUITY ? "+" : ""}${((bEnd.TOTAL_EQUITY - bPrev.TOTAL_EQUITY) / bPrev.TOTAL_EQUITY * 100).toFixed(1)}%`
       : `总资产 ${fmtWan(bEnd.TOTAL_ASSETS)}`;
@@ -1914,8 +1969,8 @@
 
     const body = document.getElementById("l1Body");
     if (state.activeTab === "ALL") {
-      const fTag = state.mode === "10K" ? `${r.annualFlows.length}Y` : r.qLabel;
-      const bsTag = `${r.bsCols.length}P`;
+      const fTag = state.periodKey && r.selectedPeriodFlow ? r.selectedPeriodFlow.title : (state.mode === "10K" ? `${r.annualFlows.length}Y` : r.qLabel);
+      const bsTag = `${getActiveBsCols(r).length}P`;
       body.innerHTML = errBanner + `
         <div class="stmt-block"><div class="stmt-block-head"><span class="stmt-block-title">${tabTitle("IS")}</span><span class="stmt-block-tag">${fTag} · IS</span></div>${buildIS(r)}</div>
         <div class="stmt-block"><div class="stmt-block-head"><span class="stmt-block-title">${tabTitle("CI")}</span><span class="stmt-block-tag">${fTag} · CI</span></div>${buildCI(r)}</div>
@@ -2252,6 +2307,115 @@
     renderGlossary();
   }));
 
+  // ===== Period Selection & Settlement Freeze Modal =====
+  const periodModal = document.getElementById("periodModal");
+  function closePeriodModal() {
+    periodModal.classList.remove("open");
+    periodModal.setAttribute("aria-hidden", "true");
+  }
+  function renderPeriodModal() {
+    const r = state.report;
+    if (!r) return;
+    const ps = r.periodsState || { closedThrough: null, periods: [] };
+    const opts = r.periodOptions || [];
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const defaultEnd = todayIso > (ps.closedThrough || r.openingDate) ? todayIso : r.lastTxDate;
+    const body = document.getElementById("periodBody");
+    body.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:8px;">切换当前展示账期</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button class="pill-btn ${state.periodKey === "" ? "active" : ""}" data-pick-period="">多期对比 (${state.mode})</button>
+            ${opts.map(o => `
+              <button class="pill-btn ${state.periodKey === o.key ? "active" : ""}" data-pick-period="${esc(o.key)}">
+                ${esc(o.label)}${o.locked ? " [已冻结]" : ""}
+              </button>
+            `).join("")}
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--line);padding-top:14px;">
+          <div style="font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:8px;">
+            主动结算冻结（强制写入全账户余额快照断言）
+          </div>
+          <div style="font-size:12px;color:var(--ink-2);margin-bottom:10px;">
+            当前冻结截止日：<strong>${ps.closedThrough ? esc(ps.closedThrough) : "尚未冻结（基准日 " + esc(r.openingDate) + "）"}</strong>
+          </div>
+          <div style="display:grid;grid-template-columns:150px 1fr auto;gap:8px;align-items:center;">
+            <input class="inpt" id="closeEndDate" type="date" value="${esc(defaultEnd)}">
+            <input class="inpt" id="closeLabelInp" type="text" placeholder="期名（如 2026年12月结，可留空自动生成）">
+            <button class="btn-primary" id="btnExecClose">执行结算冻结</button>
+          </div>
+        </div>
+
+        ${ps.periods.length > 0 ? `
+          <div style="border-top:1px solid var(--line);padding-top:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <span style="font-size:12px;font-weight:600;color:var(--ink-2);">已冻结历史报告期 (${ps.periods.length})</span>
+              <button class="btn-sm" id="btnReopenLast" style="color:var(--stop-ink);border-color:var(--stop-ink);">撤销最近一次冻结</button>
+            </div>
+            <table class="flat-table">
+              <thead><tr><th>报告期</th><th>期间范围</th><th class="num">期末净资产</th><th class="num">快照断言</th></tr></thead>
+              <tbody>
+                ${ps.periods.slice().reverse().map(p => `
+                  <tr>
+                    <td><strong>${esc(p.label)}</strong></td>
+                    <td class="mono" style="font-size:11px;">${esc(p.startDate)} ~ ${esc(p.endDate)}</td>
+                    <td class="num mono">¥${fmtMoney(p.endEquity)}</td>
+                    <td class="num mono">${p.assertionCount} 项</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : ""}
+      </div>
+    `;
+
+    body.querySelectorAll("[data-pick-period]").forEach(btn => btn.addEventListener("click", async () => {
+      state.periodKey = btn.getAttribute("data-pick-period") || "";
+      closePeriodModal();
+      await refreshReport();
+      pulseAmbient();
+      toast(state.periodKey ? `已切换账期：${btn.textContent.trim()}` : `已切回多期 ${state.mode} 视角`);
+    }));
+
+    document.getElementById("btnExecClose")?.addEventListener("click", async () => {
+      const endDate = document.getElementById("closeEndDate").value;
+      const label = document.getElementById("closeLabelInp").value.trim();
+      const res = await api("/api/periods/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endDate, label })
+      });
+      if (!res.ok) { toast(res.error || "结算冻结失败", true); return; }
+      state.periodKey = res.period.id;
+      await refreshReport();
+      renderPeriodModal();
+      toast(`已冻结至 ${res.period.endDate}（写入 ${res.period.assertionCount} 条余额快照）`);
+    });
+
+    document.getElementById("btnReopenLast")?.addEventListener("click", async () => {
+      const last = ps.periods[ps.periods.length - 1];
+      if (!confirm(`确认撤销「${last.label}」（截至 ${last.endDate}）的结算冻结并移除对应余额快照文件？`)) return;
+      const res = await api("/api/periods/reopen", { method: "POST" });
+      if (!res.ok) { toast(res.error || "撤销失败", true); return; }
+      if (state.periodKey === last.id) state.periodKey = "LIVE";
+      await refreshReport();
+      renderPeriodModal();
+      toast(`已撤销冻结：${last.label}`);
+    });
+  }
+  document.getElementById("topPeriodBtn").addEventListener("click", () => {
+    pop.classList.remove("open");
+    renderPeriodModal();
+    periodModal.classList.add("open");
+    periodModal.setAttribute("aria-hidden", "false");
+  });
+  document.getElementById("btnClosePeriodModal").addEventListener("click", closePeriodModal);
+  periodModal.addEventListener("click", e => { if (e.target === periodModal) closePeriodModal(); });
+
   // ===== Pairing QR & Device Management Modal =====
   const pairModal = document.getElementById("pairModal");
   let pairCountdownTimer = null;
@@ -2373,7 +2537,7 @@
   });
 
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape") { pop.classList.remove("open"); closeGlossary(); closePairModal(); }
+    if (e.key === "Escape") { pop.classList.remove("open"); closeGlossary(); closePairModal(); closePeriodModal(); }
   });
 
   pop.querySelectorAll("button[data-book]").forEach(b => b.addEventListener("click", async () => {

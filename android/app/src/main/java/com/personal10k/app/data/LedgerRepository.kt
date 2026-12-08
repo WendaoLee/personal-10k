@@ -8,9 +8,11 @@ import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SnapshotCacheEntity
 import com.personal10k.app.data.local.SyncedTxEntity
 import com.personal10k.app.data.remote.ApiClient
+import com.personal10k.app.data.remote.DeleteTxRequestDto
 import com.personal10k.app.data.remote.MobileSnapshotDto
 import com.personal10k.app.data.remote.QrPairPayload
 import com.personal10k.app.data.remote.SyncEntryDto
+import com.personal10k.app.data.remote.UpdateTxRequestDto
 import com.personal10k.app.data.security.CredentialStore
 import com.personal10k.app.data.security.PairedCredentials
 import kotlinx.coroutines.flow.Flow
@@ -109,6 +111,17 @@ class LedgerRepository(
         return entity
     }
 
+    suspend fun updatePendingEntry(entry: PendingEntryEntity) {
+        db.pendingEntryDao().upsert(
+            entry.copy(
+                payee = entry.payee.trim(),
+                memo = entry.memo.trim().ifEmpty { defaultMemoForType(entry.type) },
+                status = EntrySyncStatus.PENDING,
+                errorMessage = null
+            )
+        )
+    }
+
     suspend fun deleteUnsynced(clientId: String) {
         db.pendingEntryDao().deleteUnsynced(clientId)
     }
@@ -117,7 +130,7 @@ class LedgerRepository(
         db.pendingEntryDao().retryRejected(clientId)
     }
 
-    suspend fun syncNow(): SyncOutcome {
+    suspend fun syncNow(periodKey: String? = null): SyncOutcome {
         val c = creds.getCredentials() ?: throw IllegalStateException("尚未绑定服务器")
         val pending = db.pendingEntryDao().getPending()
         val dtos = pending.map { e ->
@@ -133,7 +146,7 @@ class LedgerRepository(
             )
         }
 
-        val resp = api.sync(c.serverUrl, c.deviceToken, dtos)
+        val resp = api.sync(c.serverUrl, c.deviceToken, dtos, period = periodKey)
         val acked = (resp.syncedIds + resp.duplicateIds).distinct()
         if (acked.isNotEmpty()) {
             db.pendingEntryDao().markSynced(acked)
@@ -157,6 +170,83 @@ class LedgerRepository(
             rejectedCount = resp.rejected.size,
             serverTime = resp.snapshot?.serverTime ?: ""
         )
+    }
+
+    suspend fun switchPeriod(periodKey: String): MobileSnapshotDto {
+        val c = creds.getCredentials() ?: throw IllegalStateException("尚未绑定服务器")
+        val snap = api.fetchSnapshot(c.serverUrl, c.deviceToken, period = periodKey)
+        persistSnapshot(snap)
+        creds.setSelectedPeriodKey(snap.activePeriodKey)
+        creds.setLastSyncTime(snap.serverTime)
+        return snap
+    }
+
+    suspend fun closePeriod(endDate: String, label: String): MobileSnapshotDto {
+        val c = creds.getCredentials() ?: throw IllegalStateException("尚未绑定服务器")
+        val snap = api.closePeriod(c.serverUrl, c.deviceToken, endDate = endDate, label = label)
+        persistSnapshot(snap)
+        creds.setSelectedPeriodKey(snap.activePeriodKey)
+        creds.setLastSyncTime(snap.serverTime)
+        return snap
+    }
+
+    suspend fun reopenLastPeriod(): MobileSnapshotDto {
+        val c = creds.getCredentials() ?: throw IllegalStateException("尚未绑定服务器")
+        val snap = api.reopenLastPeriod(c.serverUrl, c.deviceToken)
+        persistSnapshot(snap)
+        creds.setSelectedPeriodKey(snap.activePeriodKey)
+        creds.setLastSyncTime(snap.serverTime)
+        return snap
+    }
+
+    suspend fun updateSyncedTransaction(
+        id: String,
+        clientId: String?,
+        periodKey: String?,
+        date: String,
+        type: String,
+        payee: String,
+        memo: String,
+        amount: Double,
+        category: String,
+        payAccount: String
+    ): MobileSnapshotDto {
+        val c = creds.getCredentials() ?: throw IllegalStateException("尚未绑定服务器")
+        val snap = api.updateTransaction(
+            baseUrl = c.serverUrl,
+            deviceToken = c.deviceToken,
+            request = UpdateTxRequestDto(
+                id = id,
+                clientId = clientId,
+                period = periodKey,
+                date = date,
+                type = type,
+                payee = payee.trim(),
+                memo = memo.trim().ifEmpty { defaultMemoForType(type) },
+                amount = amount,
+                category = category,
+                payAccount = payAccount
+            )
+        )
+        persistSnapshot(snap)
+        creds.setLastSyncTime(snap.serverTime)
+        return snap
+    }
+
+    suspend fun deleteSyncedTransaction(
+        id: String,
+        clientId: String?,
+        periodKey: String?
+    ): MobileSnapshotDto {
+        val c = creds.getCredentials() ?: throw IllegalStateException("尚未绑定服务器")
+        val snap = api.deleteTransaction(
+            baseUrl = c.serverUrl,
+            deviceToken = c.deviceToken,
+            request = DeleteTxRequestDto(id = id, clientId = clientId, period = periodKey)
+        )
+        persistSnapshot(snap)
+        creds.setLastSyncTime(snap.serverTime)
+        return snap
     }
 
     private suspend fun persistSnapshot(snap: MobileSnapshotDto) {
@@ -189,6 +279,10 @@ class LedgerRepository(
                     narration = t.narration,
                     amount = t.amount,
                     direction = t.direction,
+                    txType = t.txType,
+                    locked = t.locked,
+                    editable = t.editable,
+                    deletable = t.deletable,
                     primaryAccount = t.primaryAccount,
                     primaryName = t.primaryName,
                     counterAccount = t.counterAccount,

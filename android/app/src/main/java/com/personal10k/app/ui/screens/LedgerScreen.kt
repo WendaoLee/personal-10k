@@ -11,36 +11,49 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,9 +67,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.EntrySyncStatus
 import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
@@ -67,7 +83,10 @@ import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
 import kotlinx.serialization.json.Json
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Locale
 import kotlin.math.abs
 
 private val ledgerPostingJson = Json {
@@ -80,6 +99,20 @@ private data class ResolvedPostings(
     val isFromServer: Boolean
 )
 
+private data class EditTarget(
+    val isSynced: Boolean,
+    val syncedId: String = "",
+    val clientId: String? = null,
+    val pendingEntity: PendingEntryEntity? = null,
+    val type: String,
+    val date: String,
+    val amount: Double,
+    val category: String,
+    val payAccount: String,
+    val payee: String,
+    val memo: String
+)
+
 private fun parseServerPostings(rawJson: String): List<MobilePostingDto> {
     if (rawJson.isBlank() || rawJson == "[]") return emptyList()
     return runCatching { ledgerPostingJson.decodeFromString<List<MobilePostingDto>>(rawJson) }
@@ -89,11 +122,7 @@ private fun parseServerPostings(rawJson: String): List<MobilePostingDto> {
 private fun resolvePostings(tx: SyncedTxEntity): ResolvedPostings {
     val parsed = parseServerPostings(tx.postingsJson)
     if (parsed.isNotEmpty()) return ResolvedPostings(parsed, isFromServer = true)
-
-    // Legacy cache fallback before user pulls fresh snapshot from server
-    if (tx.direction == "opening") {
-        return ResolvedPostings(emptyList(), isFromServer = false)
-    }
+    if (tx.direction == "opening") return ResolvedPostings(emptyList(), isFromServer = false)
     val mag = abs(tx.amount)
     val drPrimary = when {
         tx.direction == "income" -> false
@@ -132,14 +161,57 @@ private fun resolvePendingPostings(item: PendingEntryEntity): List<MobilePosting
     )
 }
 
+private fun buildEditTargetFromSynced(tx: SyncedTxEntity): EditTarget {
+    val type = tx.txType.ifBlank { tx.direction }
+    val cat = when (type) {
+        "reimburse_pay", "reimburse_get" -> ""
+        else -> tx.primaryAccount
+    }
+    val pay = when (type) {
+        "reimburse_get" -> tx.primaryAccount
+        "mtm_stock", "mtm_ins" -> ""
+        else -> tx.counterAccount
+    }
+    val amt = if (type in setOf("mtm_stock", "mtm_ins")) tx.amount else abs(tx.amount)
+    return EditTarget(
+        isSynced = true,
+        syncedId = tx.id,
+        clientId = tx.clientId,
+        type = type,
+        date = tx.date,
+        amount = amt,
+        category = cat,
+        payAccount = pay,
+        payee = tx.payee,
+        memo = tx.narration
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LedgerScreen(
     unsynced: List<PendingEntryEntity>,
     syncedTxs: List<SyncedTxEntity>,
+    accounts: List<AccountCacheEntity>,
+    accountOrder: List<String>,
     masked: Boolean,
     isSyncing: Boolean,
+    isMutating: Boolean,
     onSyncNow: () -> Unit,
+    onUpdateSyncedTx: (
+        id: String,
+        clientId: String?,
+        date: String,
+        type: String,
+        payee: String,
+        memo: String,
+        amount: Double,
+        category: String,
+        payAccount: String,
+        onSuccess: () -> Unit
+    ) -> Unit,
+    onDeleteSyncedTx: (id: String, clientId: String?, onSuccess: () -> Unit) -> Unit,
+    onUpdatePending: (PendingEntryEntity, onSuccess: () -> Unit) -> Unit,
     onDeleteUnsynced: (String) -> Unit,
     onRetryRejected: (String) -> Unit
 ) {
@@ -147,6 +219,8 @@ fun LedgerScreen(
     var query by remember { mutableStateOf("") }
     var inspectedTx by remember { mutableStateOf<SyncedTxEntity?>(null) }
     var inspectedPending by remember { mutableStateOf<PendingEntryEntity?>(null) }
+    var editTarget by remember { mutableStateOf<EditTarget?>(null) }
+    var deleteConfirmTx by remember { mutableStateOf<SyncedTxEntity?>(null) }
 
     val filteredSynced = remember(syncedTxs, query) {
         val q = query.trim().lowercase()
@@ -165,7 +239,73 @@ fun LedgerScreen(
         filteredSynced.groupBy { it.date }.entries.toList()
     }
 
-    // Apple Wallet Transaction Detail Sheet (Full Double-Entry DR/CR Breakdown)
+    // Confirm Delete Synced Transaction
+    deleteConfirmTx?.let { tx ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmTx = null },
+            title = { Text("确认删除这笔流水？") },
+            text = { Text("${tx.date} · ${tx.narration.ifBlank { tx.payee.ifBlank { tx.primaryName } }}（${MoneyFmt.amount(abs(tx.amount), masked)}）将被永久移除并重算报表。") },
+            confirmButton = {
+                TextButton(
+                    enabled = !isMutating,
+                    onClick = {
+                        val target = tx
+                        deleteConfirmTx = null
+                        onDeleteSyncedTx(target.id, target.clientId) {
+                            inspectedTx = null
+                        }
+                    }
+                ) { Text("确认删除", color = palette.negative) }
+            },
+            dismissButton = { TextButton(onClick = { deleteConfirmTx = null }) { Text("取消") } }
+        )
+    }
+
+    // Edit Sheet (handles both synced server transactions and local pending drafts)
+    editTarget?.let { target ->
+        EditTransactionSheet(
+            target = target,
+            accounts = accounts,
+            accountOrder = accountOrder,
+            isSaving = isMutating,
+            onDismiss = { editTarget = null },
+            onSave = { newDate, newAmt, newCat, newPay, newPayee, newMemo ->
+                if (target.isSynced) {
+                    onUpdateSyncedTx(
+                        target.syncedId,
+                        target.clientId,
+                        newDate,
+                        target.type,
+                        newPayee,
+                        newMemo,
+                        newAmt,
+                        newCat,
+                        newPay
+                    ) {
+                        editTarget = null
+                        inspectedTx = null
+                    }
+                } else {
+                    val base = target.pendingEntity ?: return@EditTransactionSheet
+                    onUpdatePending(
+                        base.copy(
+                            date = newDate,
+                            amount = newAmt,
+                            category = newCat,
+                            payAccount = newPay,
+                            payee = newPayee,
+                            memo = newMemo
+                        )
+                    ) {
+                        editTarget = null
+                        inspectedPending = null
+                    }
+                }
+            }
+        )
+    }
+
+    // Apple Wallet Transaction Detail Sheet (Full Double-Entry DR/CR Breakdown + Edit/Delete)
     inspectedTx?.let { tx ->
         val resolved = remember(tx.id, tx.postingsJson) { resolvePostings(tx) }
         val drList = remember(resolved) { resolved.postings.filter { it.side == "DR" } }
@@ -207,22 +347,40 @@ fun LedgerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.well)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (resolved.postings.isNotEmpty()) {
-                            "$directionLabel · 共 ${resolved.postings.size} 条分录"
-                        } else {
-                            directionLabel
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.ink2
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.well)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (resolved.postings.isNotEmpty()) {
+                                "$directionLabel · 共 ${resolved.postings.size} 条分录"
+                            } else {
+                                directionLabel
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.ink2
+                        )
+                    }
+                    if (tx.locked) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.size(12.dp))
+                            Text("已冻结", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = palette.accent)
+                        }
+                    }
                 }
 
                 Text(
@@ -266,7 +424,7 @@ fun LedgerScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "当前为旧版缓存数据，下拉刷新流水或轻点下方按钮即可拉取全部借贷分录明细。",
+                                text = "下拉刷新流水即可拉取全部借贷分录明细。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.ink2
                             )
@@ -361,11 +519,40 @@ fun LedgerScreen(
                         }
                     }
                 }
+
+                if (!tx.locked && (tx.editable || tx.deletable)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (tx.editable) {
+                            Button(
+                                onClick = { editTarget = buildEditTargetFromSynced(tx) },
+                                enabled = !isMutating,
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text("编辑流水", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (tx.deletable) {
+                            OutlinedButton(
+                                onClick = { deleteConfirmTx = tx },
+                                enabled = !isMutating,
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.negative)
+                            ) {
+                                Text("删除")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    // Pending Draft Action Sheet (includes accurate DR/CR preview)
+    // Pending Draft Action Sheet (Edit + Upload/Retry + Delete)
     inspectedPending?.let { item ->
         val isRejected = item.status == EntrySyncStatus.REJECTED
         val previewPostings = remember(item.clientId, item.type, item.amount, item.category, item.payAccount) {
@@ -438,7 +625,27 @@ fun LedgerScreen(
                         Text(item.errorMessage, style = MaterialTheme.typography.bodySmall, color = palette.negative)
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            editTarget = EditTarget(
+                                isSynced = false,
+                                clientId = item.clientId,
+                                pendingEntity = item,
+                                type = item.type,
+                                date = item.date,
+                                amount = item.amount,
+                                category = item.category,
+                                payAccount = item.payAccount,
+                                payee = item.payee,
+                                memo = item.memo
+                            )
+                        },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("编辑")
+                    }
                     Button(
                         onClick = {
                             inspectedPending = null
@@ -447,7 +654,7 @@ fun LedgerScreen(
                         modifier = Modifier.weight(1f).height(46.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text(if (isRejected) "重试同步" else "立即上传")
+                        Text(if (isRejected) "重试" else "上传")
                     }
                     OutlinedButton(
                         onClick = {
@@ -458,7 +665,7 @@ fun LedgerScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.negative)
                     ) {
-                        Text("删除草稿")
+                        Text("删除")
                     }
                 }
             }
@@ -477,7 +684,6 @@ fun LedgerScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // iOS Spotlight Search Pill
             item(key = "search_bar") {
                 Row(
                     modifier = Modifier
@@ -515,7 +721,6 @@ fun LedgerScreen(
                 }
             }
 
-            // Local Unsynced Queue
             if (unsynced.isNotEmpty()) {
                 item(key = "unsynced_section") {
                     Row(
@@ -562,7 +767,7 @@ fun LedgerScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (isRejected) "校验失败 · 轻点处理" else "${item.date} · 待上传",
+                                        text = if (isRejected) "校验失败 · 轻点修改" else "${item.date} · 待上传",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isRejected) palette.negative else palette.ink3
                                     )
@@ -623,6 +828,284 @@ fun LedgerScreen(
             }
 
             item(key = "bottom_pad") { Spacer(Modifier.height(14.dp)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditTransactionSheet(
+    target: EditTarget,
+    accounts: List<AccountCacheEntity>,
+    accountOrder: List<String>,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        date: String,
+        amount: Double,
+        category: String,
+        payAccount: String,
+        payee: String,
+        memo: String
+    ) -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    val needsCategory = target.type !in setOf("reimburse_pay", "reimburse_get", "mtm_stock", "mtm_ins")
+    val needsPay = target.type !in setOf("mtm_stock", "mtm_ins")
+    val allowNeg = target.type in setOf("mtm_stock", "mtm_ins")
+
+    var date by remember(target) { mutableStateOf(runCatching { LocalDate.parse(target.date) }.getOrDefault(LocalDate.now())) }
+    var amtText by remember(target) { mutableStateOf(String.format(Locale.US, "%.2f", target.amount)) }
+    var category by remember(target) { mutableStateOf(target.category) }
+    var payAccount by remember(target) { mutableStateOf(target.payAccount) }
+    var payee by remember(target) { mutableStateOf(target.payee) }
+    var memo by remember(target) { mutableStateOf(target.memo) }
+
+    var showDatePicker by remember { mutableStateOf(false) }
+    var pickerMode by remember { mutableStateOf<String?>(null) } // "CAT" | "PAY"
+
+    fun sortByOrder(list: List<AccountCacheEntity>): List<AccountCacheEntity> {
+        if (accountOrder.isEmpty()) return list
+        val rank = accountOrder.withIndex().associate { it.value to it.index }
+        return list.sortedWith(compareBy<AccountCacheEntity> { rank[it.account] ?: Int.MAX_VALUE })
+    }
+
+    val catOptions = remember(accounts, target.type, accountOrder) {
+        val list = when (target.type) {
+            "expense" -> accounts.filter { it.root == "Expenses" && it.row != "X_DEP" }
+            "income" -> accounts.filter { it.root == "Income" }
+            "debt_repay" -> sortByOrder(accounts.filter { it.root == "Liabilities" })
+            "transfer" -> sortByOrder(accounts.filter { it.root == "Assets" && it.row != "A_ACCUM_DEP" })
+            else -> emptyList()
+        }
+        list
+    }
+    val payOptions = remember(accounts, target.type, accountOrder) {
+        val list = when (target.type) {
+            "expense", "reimburse_pay" -> accounts.filter { it.row in setOf("A_CASH", "A_MMF", "L_CC", "L_PAYABLE") }
+            "income", "reimburse_get", "debt_repay", "transfer" -> accounts.filter { it.row in setOf("A_CASH", "A_MMF", "A_SHORT_INV", "A_EQUITY") }
+            else -> emptyList()
+        }
+        sortByOrder(list)
+    }
+
+    fun cleanAccName(accCode: String): String {
+        val found = accounts.firstOrNull { it.account == accCode }?.name ?: accCode
+        return found.substringBefore("（").substringBefore("(").trim().ifEmpty { found }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { ms ->
+                        date = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                    }
+                    showDatePicker = false
+                }) { Text("完成") }
+            },
+            dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("取消") } }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    pickerMode?.let { mode ->
+        val list = if (mode == "CAT") catOptions else payOptions
+        val current = if (mode == "CAT") category else payAccount
+        ModalBottomSheet(
+            onDismissRequest = { pickerMode = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.canvas
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (mode == "CAT") "选择科目" else "选择账户",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+                AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        itemsIndexed(list, key = { _, it -> it.account }) { idx, acc ->
+                            val active = acc.account == current
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (active) palette.accentSoft.copy(alpha = 0.55f) else Color.Transparent)
+                                    .clickable {
+                                        if (mode == "CAT") category = acc.account else payAccount = acc.account
+                                        pickerMode = null
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AccountBadge(account = acc.account, name = acc.name, row = acc.row, size = 32.dp, cornerRadius = 9.dp)
+                                Text(
+                                    text = cleanAccName(acc.account),
+                                    fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) palette.accent else palette.ink,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (active) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (idx != list.lastIndex) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 60.dp), thickness = 0.5.dp, color = palette.border)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val parsedAmt = amtText.trim().toDoubleOrNull()
+    val validAmt = parsedAmt != null && abs(parsedAmt) >= 0.01 && (allowNeg || parsedAmt > 0)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = palette.canvas
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("修改流水", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 4.dp))
+
+            OutlinedTextField(
+                value = amtText,
+                onValueChange = { amtText = it },
+                label = { Text("金额 (CNY)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                textStyle = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            AppleCard(cornerRadius = 16.dp, padding = 0.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDatePicker = true }
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Text("日期", fontSize = 14.sp, color = palette.ink2)
+                    Text(
+                        text = date.toString(),
+                        style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                        color = palette.ink,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
+                }
+                if (needsCategory && catOptions.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(start = 14.dp), thickness = 0.5.dp, color = palette.border)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pickerMode = "CAT" }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AccountBadge(account = category, name = cleanAccName(category), size = 28.dp, cornerRadius = 8.dp)
+                        Text("科目", fontSize = 14.sp, color = palette.ink2)
+                        Text(
+                            text = cleanAccName(category),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (needsPay && payOptions.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(start = 14.dp), thickness = 0.5.dp, color = palette.border)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pickerMode = "PAY" }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AccountBadge(account = payAccount, name = cleanAccName(payAccount), size = 28.dp, cornerRadius = 8.dp)
+                        Text("账户", fontSize = 14.sp, color = palette.ink2)
+                        Text(
+                            text = cleanAccName(payAccount),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = payee,
+                onValueChange = { payee = it },
+                label = { Text("商户 / 交易对象") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            OutlinedTextField(
+                value = memo,
+                onValueChange = { memo = it },
+                label = { Text("备注说明") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            Button(
+                onClick = {
+                    val v = parsedAmt ?: return@Button
+                    val normalized = if (allowNeg) v else abs(v)
+                    onSave(date.toString(), normalized, category, payAccount, payee, memo)
+                },
+                enabled = validAmt && !isSaving,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(if (isSaving) "保存中..." else "保存修改", fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -760,14 +1243,20 @@ private fun WalletTxRow(
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = palette.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (tx.locked) {
+                    Icon(Icons.Rounded.Lock, contentDescription = "已冻结", tint = palette.ink3, modifier = Modifier.size(13.dp))
+                }
+            }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,

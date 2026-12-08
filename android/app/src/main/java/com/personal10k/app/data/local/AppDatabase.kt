@@ -55,6 +55,10 @@ data class SyncedTxEntity(
     val narration: String,
     val amount: Double,
     val direction: String,
+    val txType: String = "transfer",
+    val locked: Boolean = false,
+    val editable: Boolean = false,
+    val deletable: Boolean = false,
     val primaryAccount: String,
     val primaryName: String,
     val counterAccount: String,
@@ -161,7 +165,7 @@ interface SnapshotCacheDao {
         SyncedTxEntity::class,
         SnapshotCacheEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -180,6 +184,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE synced_txs ADD COLUMN txType TEXT NOT NULL DEFAULT 'transfer'")
+                db.execSQL("ALTER TABLE synced_txs ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE synced_txs ADD COLUMN editable INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE synced_txs ADD COLUMN deletable INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -187,7 +200,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "personal10k.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

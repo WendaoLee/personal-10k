@@ -53,7 +53,53 @@ data class SyncEntryDto(
 
 @Serializable
 data class SyncRequestDto(
-    val entries: List<SyncEntryDto>
+    val entries: List<SyncEntryDto>,
+    val period: String? = null
+)
+
+@Serializable
+data class MobilePeriodDto(
+    val key: String = "LIVE",
+    val label: String = "本期实时",
+    val prevDate: String = "",
+    val startDate: String = "",
+    val endDate: String = "",
+    val kind: String = "live",
+    val locked: Boolean = false
+)
+
+@Serializable
+data class ClosePeriodRequestDto(
+    val endDate: String,
+    val label: String = ""
+)
+
+@Serializable
+data class UpdateTxRequestDto(
+    val id: String,
+    val clientId: String? = null,
+    val period: String? = null,
+    val date: String,
+    val type: String,
+    val payee: String = "",
+    val memo: String = "",
+    val amount: Double,
+    val category: String = "",
+    val payAccount: String = ""
+)
+
+@Serializable
+data class DeleteTxRequestDto(
+    val id: String,
+    val clientId: String? = null,
+    val period: String? = null
+)
+
+@Serializable
+data class MutationResponseDto(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val snapshot: MobileSnapshotDto? = null
 )
 
 @Serializable
@@ -158,6 +204,10 @@ data class MobileTxDto(
     val narration: String = "",
     val amount: Double = 0.0,
     val direction: String = "transfer",
+    val txType: String = "transfer",
+    val locked: Boolean = false,
+    val editable: Boolean = false,
+    val deletable: Boolean = false,
     val primaryAccount: String = "",
     val primaryName: String = "",
     val counterAccount: String = "",
@@ -175,6 +225,10 @@ data class MobileSnapshotDto(
     val txCount: Int = 0,
     val valid: Boolean = true,
     val maxDiff: Double = 0.0,
+    val closedThrough: String? = null,
+    val activePeriodKey: String = "LIVE",
+    val activePeriodLabel: String = "本期实时",
+    val periods: List<MobilePeriodDto> = emptyList(),
     val diagram: MobileDiagramDto = MobileDiagramDto(),
     val statements: MobileStatementsDto = MobileStatementsDto(),
     val kpis: MobileKpisDto = MobileKpisDto(),
