@@ -277,15 +277,13 @@ fun RecordScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             AppleIconBadge(spec.icon, spec.badgeColor, size = 34.dp, cornerRadius = 9.dp)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    if (plainTerm) spec.plainLabel else spec.stdLabel,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.ink
-                                )
-                                Text(spec.desc, style = MaterialTheme.typography.bodySmall, color = palette.ink3)
-                            }
+                            Text(
+                                text = if (plainTerm) spec.plainLabel else spec.stdLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f)
+                            )
                             if (selectedType.code == spec.code) {
                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                             }
@@ -412,15 +410,24 @@ fun RecordScreen(
                                     size = 34.dp,
                                     cornerRadius = 9.dp
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(opt.name, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
-                                    opt.balance?.let { bal ->
-                                        Text(
-                                            text = "余额 ${MoneyFmt.amount(bal, masked)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.ink3
-                                        )
-                                    }
+                                Text(
+                                    text = opt.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                opt.balance?.let { bal ->
+                                    Text(
+                                        text = MoneyFmt.amount(bal, masked),
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = palette.ink2
+                                    )
                                 }
                                 if (active) {
                                     Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
@@ -536,18 +543,14 @@ fun RecordScreen(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = when {
-                    selectedType.allowNegative -> "本期估值变动（可按 +/- 切换正负）"
-                    selectedType.code == "reimburse_pay" -> "借：应收公司报销款 · 贷：支付账户"
-                    selectedType.code == "reimburse_get" -> "借：收款账户 · 贷：应收公司报销款"
-                    else -> "CNY · 复式自动平账"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.ink3
-            )
-
-            Spacer(Modifier.height(8.dp))
+            if (selectedType.allowNegative) {
+                Text(
+                    text = "可按 +/- 切换盈亏方向",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.ink2
+                )
+                Spacer(Modifier.height(8.dp))
+            }
 
             val displayFontSize = when {
                 expr.length > 12 -> 32.sp

@@ -212,23 +212,11 @@ private fun FullscreenDiagramScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "String Diagram",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.ink
-                    )
-                    snapshot?.let { snap ->
-                        Text(
-                            text = "${snap.diagram.periodLabel} · ${snap.asOfDate}",
-                            style = TextStyle(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
-                            color = palette.ink3
-                        )
-                    }
-                }
+                Text(
+                    text = "String Diagram",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

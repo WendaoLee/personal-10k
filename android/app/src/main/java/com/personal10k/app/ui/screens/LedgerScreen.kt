@@ -225,40 +225,30 @@ fun LedgerScreen(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (tx.direction == "opening") {
-                        Text(
-                            text = "资产/借贷总发生额",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.ink3
-                        )
-                        Spacer(Modifier.height(2.dp))
+                Text(
+                    text = MoneyFmt.amount(
+                        heroAmount,
+                        masked = masked,
+                        signed = tx.direction in setOf("income", "expense", "oci")
+                    ),
+                    style = TextStyle(
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.8).sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = when (tx.direction) {
+                        "income" -> palette.positive
+                        "expense" -> palette.ink
+                        "oci" -> if (heroAmount >= 0) palette.positive else palette.negative
+                        else -> palette.accent
                     }
-                    Text(
-                        text = MoneyFmt.amount(
-                            heroAmount,
-                            masked = masked,
-                            signed = tx.direction in setOf("income", "expense", "oci")
-                        ),
-                        style = TextStyle(
-                            fontSize = 34.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.8).sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = when (tx.direction) {
-                            "income" -> palette.positive
-                            "expense" -> palette.ink
-                            "oci" -> if (heroAmount >= 0) palette.positive else palette.negative
-                            else -> palette.accent
-                        }
-                    )
-                }
+                )
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(title, style = MaterialTheme.typography.titleMedium, color = palette.ink)
                     Spacer(Modifier.height(2.dp))
-                    Text("${tx.date} · ${tx.id}", style = MaterialTheme.typography.labelSmall, color = palette.ink3)
+                    Text(tx.date, style = TextStyle(fontSize = 12.5.sp, fontFeatureSettings = "tnum"), color = palette.ink2)
                 }
 
                 AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
@@ -344,15 +334,10 @@ fun LedgerScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-                        Spacer(Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        if (!isBalanced) {
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                            Spacer(Modifier.height(10.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -360,25 +345,19 @@ fun LedgerScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = null,
-                                    tint = if (isBalanced) palette.positive else palette.warn,
+                                    tint = palette.warn,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = if (isBalanced) "试算平衡 · 借贷相等" else "差额待核对",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isBalanced) palette.positive else palette.warn
+                                    text = "差额 ${MoneyFmt.amount(abs(drSum - crSum), masked)}",
+                                    style = TextStyle(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = palette.warn
                                 )
                             }
-                            Text(
-                                text = "差额 ${MoneyFmt.amount(abs(drSum - crSum), masked)}",
-                                style = TextStyle(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = palette.ink3
-                            )
                         }
                     }
                 }
@@ -433,19 +412,13 @@ fun LedgerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (p.side == "DR") "借方 DR · ${p.name}" else "贷方 CR · ${p.name}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (p.side == "DR") palette.accent else palette.ink2
-                                )
-                                Text(
-                                    text = p.account,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.ink3
-                                )
-                            }
+                            Text(
+                                text = if (p.side == "DR") "借方 DR · ${p.name}" else "贷方 CR · ${p.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (p.side == "DR") palette.accent else palette.ink2,
+                                modifier = Modifier.weight(1f)
+                            )
                             Text(
                                 text = MoneyFmt.amount(p.amount, masked),
                                 style = TextStyle(
@@ -628,10 +601,7 @@ fun LedgerScreen(
             } else {
                 groupedByDate.forEach { (dateStr, dayList) ->
                     item(key = "day_$dateStr") {
-                        AppleSectionHeader(
-                            text = friendlyDateLabel(dateStr),
-                            trailing = "${dayList.size} 笔"
-                        )
+                        AppleSectionHeader(text = friendlyDateLabel(dateStr))
                         AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                             dayList.forEachIndexed { idx, tx ->
                                 WalletTxRow(
@@ -665,39 +635,28 @@ private fun PostingSideHeader(
     badgeColor: Color,
     badgeBg: Color
 ) {
-    val palette = LocalP10kPalette.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(badgeBg)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(badgeBg)
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = badgeColor
-                )
-            }
             Text(
-                text = "$count 项",
+                text = "$badge ($count)",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.ink3
+                fontWeight = FontWeight.Bold,
+                color = badgeColor
             )
         }
         Text(
-            text = "小计 $subtotal",
+            text = subtotal,
             style = TextStyle(
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum"
             ),
@@ -725,23 +684,15 @@ private fun PostingEntryRow(
             size = 28.dp,
             cornerRadius = 8.dp
         )
-        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-            Text(
-                text = name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = palette.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = account,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = palette.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 6.dp)
+        )
         Text(
             text = amountText,
             style = TextStyle(
@@ -773,11 +724,11 @@ private fun WalletTxRow(
             parsedPostings.size > 2 -> {
                 val drCount = parsedPostings.count { it.side == "DR" }
                 val crCount = parsedPostings.count { it.side == "CR" }
-                "复合分录 · 借 ${drCount} 项 / 贷 ${crCount} 项"
+                "借 ${drCount} 项 · 贷 ${crCount} 项"
             }
-            tx.direction == "opening" -> "期初建账 · 轻点查看分录明细"
+            tx.direction == "opening" -> "期初建账"
             tx.direction == "income" -> "${tx.primaryName} → ${tx.counterName}"
-            tx.direction == "oci" -> "${tx.primaryName} · 市值重估"
+            tx.direction == "oci" -> tx.primaryName
             else -> "${tx.counterName} → ${tx.primaryName}"
         }
     }

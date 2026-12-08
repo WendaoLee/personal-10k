@@ -93,22 +93,12 @@ fun StringDiagramCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "String Diagram",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 15.5.sp,
-                    color = palette.ink
-                )
-                Text(
-                    text = diagram.periodLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.ink3
-                )
-            }
+            Text(
+                text = "String Diagram",
+                style = MaterialTheme.typography.titleMedium,
+                fontSize = 15.5.sp,
+                color = palette.ink
+            )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -183,19 +173,6 @@ fun StringDiagramCard(
                         )
                 )
             }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        // Minimalist 3-dot legend
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LegendDot(palette.accent, "流入")
-            LegendDot(palette.positive, "流出")
-            LegendDot(palette.negative, t("费用与税", "消费流出"))
         }
     }
 }
@@ -554,14 +531,5 @@ private fun DiagramNodeBox(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun LegendDot(color: Color, label: String) {
-    val palette = LocalP10kPalette.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(color))
-        Text(label, fontSize = 10.5.sp, color = palette.ink3)
     }
 }

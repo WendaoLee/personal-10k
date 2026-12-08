@@ -188,7 +188,7 @@ fun BriefScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = t("股东权益 · 净资产", "当前净身家"),
@@ -196,22 +196,12 @@ fun BriefScreen(
                             fontWeight = FontWeight.Medium,
                             color = palette.ink2
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (snapshot.valid && snapshot.maxDiff == 0.0) palette.positive else palette.warn)
-                            )
-                            Text(
-                                text = "${snapshot.asOfDate} · ${if (snapshot.valid && snapshot.maxDiff == 0.0) "试算平衡" else "待核对"}",
-                                style = TextStyle(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
-                                color = palette.ink3
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (snapshot.valid && snapshot.maxDiff == 0.0) palette.positive else palette.warn)
+                        )
                     }
 
                     Spacer(Modifier.height(2.dp))
@@ -312,15 +302,13 @@ fun BriefScreen(
                                         modifier = Modifier.weight(1f),
                                         title = t("本月净结余", "本月攒下"),
                                         value = MoneyFmt.amount(k.mtdNetIncome, masked, signed = true),
-                                        valueColor = if (k.mtdNetIncome >= 0) palette.positive else palette.negative,
-                                        caption = "收 ${MoneyFmt.wanShort(k.mtdIncome, masked)} · 支 ${MoneyFmt.wanShort(k.mtdExpense, masked)}"
+                                        valueColor = if (k.mtdNetIncome >= 0) palette.positive else palette.negative
                                     )
                                     BentoMetricTile(
                                         modifier = Modifier.weight(1f),
-                                        title = t("负债率 / 流动比", "欠款比 / 短期覆盖"),
+                                        title = t("资产负债率", "欠款比例"),
                                         value = MoneyFmt.pct(k.debtRatio),
-                                        valueColor = palette.ink,
-                                        caption = "流动比 ${k.currentRatio?.let { String.format(Locale.US, "%.2fx", it) } ?: "—"} · 现金 ${MoneyFmt.wan(k.cashTotal, masked)}"
+                                        valueColor = palette.ink
                                     )
                                 }
 
@@ -379,31 +367,23 @@ fun Form10KStatementCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = spec.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.2).sp,
-                    color = palette.ink
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${spec.enTag} · CNY 元",
-                    fontSize = 10.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.ink3
-                )
-            }
+            Text(
+                text = spec.title,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp,
+                color = palette.ink,
+                modifier = Modifier.weight(1f)
+            )
             if (onExpand != null) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(palette.canvas)
                         .clickable(onClick = onExpand)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     Icon(Icons.Rounded.OpenInFull, contentDescription = "全屏阅读", tint = palette.ink2, modifier = Modifier.size(14.dp))
                 }
@@ -622,22 +602,19 @@ private fun BentoMetricTile(
     modifier: Modifier,
     title: String,
     value: String,
-    valueColor: Color,
-    caption: String
+    valueColor: Color
 ) {
     val palette = LocalP10kPalette.current
     AppleCard(modifier = modifier, cornerRadius = 18.dp, padding = 14.dp) {
         Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.ink2)
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
             text = value,
-            style = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, fontFeatureSettings = "tnum"),
+            style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, fontFeatureSettings = "tnum"),
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(4.dp))
-        Text(caption, style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum"), color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -689,15 +666,8 @@ private fun AppleAccountListCard(
                             color = palette.ink
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(modifier = Modifier.weight(1f).height(3.5.dp).clip(RoundedCornerShape(3.dp)).background(palette.well)) {
-                            Box(modifier = Modifier.fillMaxWidth(pct).height(3.5.dp).clip(RoundedCornerShape(3.dp)).background(barColor.copy(alpha = 0.8f)))
-                        }
-                        Text(
-                            text = MoneyFmt.pct(pct.toDouble()),
-                            style = TextStyle(fontSize = 10.5.sp, fontFeatureSettings = "tnum"),
-                            color = palette.ink3
-                        )
+                    Box(modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(3.dp)).background(palette.well)) {
+                        Box(modifier = Modifier.fillMaxWidth(pct).height(3.5.dp).clip(RoundedCornerShape(3.dp)).background(barColor.copy(alpha = 0.8f)))
                     }
                 }
             }

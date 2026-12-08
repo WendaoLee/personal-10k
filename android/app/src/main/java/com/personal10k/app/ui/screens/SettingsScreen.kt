@@ -182,23 +182,15 @@ fun SettingsScreen(
                         Text("发现新版本 v${rel.versionName}", style = MaterialTheme.typography.titleMedium, color = palette.ink)
                         val mb = String.format(Locale.US, "%.2f MB", rel.apkSizeBytes / (1024.0 * 1024.0))
                         Text(
-                            "当前 v${BuildConfig.VERSION_NAME} → v${rel.versionName} · $mb · GitHub 直连",
+                            "v${BuildConfig.VERSION_NAME} → v${rel.versionName} · $mb",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.ink2
                         )
                     }
                 }
 
-                AppleCard(cornerRadius = 16.dp, padding = 14.dp) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = palette.positive, modifier = Modifier.size(16.dp))
-                        Text("下载后强制校验 SHA-256，保留全部本地数据", style = MaterialTheme.typography.labelMedium, color = palette.positive)
-                    }
-                    if (rel.notes.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
+                if (rel.notes.isNotBlank()) {
+                    AppleCard(cornerRadius = 16.dp, padding = 14.dp) {
                         Text(rel.notes, style = MaterialTheme.typography.bodySmall, color = palette.ink2)
                     }
                 }
@@ -273,14 +265,16 @@ fun SettingsScreen(
                     )
                     Text(
                         text = credentials?.serverUrl ?: "未绑定服务器",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = palette.ink2
                     )
-                    Text(
-                        text = "最近同步：${lastSyncTime?.take(16)?.replace("T", " ") ?: "尚未同步"} · 待传 $pendingCount 笔",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (authExpired) palette.negative else palette.ink3
-                    )
+                    if (authExpired || pendingCount > 0) {
+                        Text(
+                            text = if (authExpired) "授权已过期，请重新扫码配对" else "有 $pendingCount 笔记录待上传",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (authExpired) palette.negative else palette.warn
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -307,21 +301,21 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     AppleIconBadge(Icons.Rounded.SystemUpdate, Color(0xFF007AFF))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("软件更新", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
-                        Text(
-                            text = when {
-                                updateState.checking -> "正在检查 GitHub Releases..."
-                                updateState.hasUpdate -> "新版本 v${updateState.release?.versionName} 可用"
-                                else -> "当前 v${BuildConfig.VERSION_NAME} · GitHub 直连校验"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (updateState.hasUpdate) palette.accent else palette.ink3
-                        )
-                    }
+                    Text(
+                        text = "软件更新",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.ink,
+                        modifier = Modifier.weight(1f)
+                    )
                     when {
                         updateState.checking -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         updateState.hasUpdate -> {
+                            Text(
+                                text = "v${updateState.release?.versionName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.accent
+                            )
                             Box(
                                 modifier = Modifier
                                     .size(20.dp)
@@ -333,7 +327,14 @@ fun SettingsScreen(
                             }
                             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
                         }
-                        else -> Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
+                        else -> {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.ink2
+                            )
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
@@ -347,7 +348,6 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Translate,
                     badgeColor = palette.indigo,
                     title = "生活白话术语",
-                    subtitle = "在标准 10-K 术语与通俗表述间切换",
                     checked = plainTerm,
                     onCheckedChange = { onTogglePlainTerm() }
                 )
@@ -356,7 +356,6 @@ fun SettingsScreen(
                     icon = Icons.Rounded.VisibilityOff,
                     badgeColor = palette.accent,
                     title = "隐私金额遮罩",
-                    subtitle = "隐藏所有金额，保留结构与比率",
                     checked = masked,
                     onCheckedChange = { onToggleMask() }
                 )
@@ -390,8 +389,7 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.Download,
                     badgeColor = palette.positive,
-                    title = "导出本地 .beancount 备份",
-                    subtitle = "Room SQLite 离线记录明文导出",
+                    title = "导出本地备份",
                     showChevron = true,
                     onClick = { exportLauncher.launch("personal-10k-mobile-${LocalDate.now()}.beancount") }
                 )
@@ -400,7 +398,6 @@ fun SettingsScreen(
                     icon = Icons.Rounded.QrCodeScanner,
                     badgeColor = palette.teal,
                     title = "重新扫码配对",
-                    subtitle = "更换服务器或续期设备令牌",
                     showChevron = true,
                     onClick = { showScanner = true }
                 )
@@ -409,7 +406,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.CloudDone,
                     badgeColor = palette.accent,
                     title = "设备 ID",
-                    subtitle = credentials?.deviceId ?: "—",
+                    trailingText = credentials?.deviceId ?: "—",
                     showChevron = false,
                     onClick = {}
                 )
@@ -417,23 +414,15 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.LinkOff,
                     badgeColor = palette.negative,
-                    title = "解除绑定并清除本机凭证",
+                    title = "解除设备绑定",
                     titleColor = palette.negative,
-                    subtitle = "保留未同步记录，仅清空 Keystore 令牌",
                     showChevron = false,
                     onClick = { showUnbindDialog = true }
                 )
             }
         }
 
-        Text(
-            text = "Personal 10-K v${BuildConfig.VERSION_NAME} · Zero Embedded Secrets",
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            color = palette.ink3,
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -442,7 +431,6 @@ private fun SettingsSwitchRow(
     icon: ImageVector,
     badgeColor: Color,
     title: String,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -450,15 +438,17 @@ private fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AppleIconBadge(icon, badgeColor)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.ink3)
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.ink,
+            modifier = Modifier.weight(1f)
+        )
         AppleToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -468,7 +458,7 @@ private fun SettingsActionRow(
     icon: ImageVector,
     badgeColor: Color,
     title: String,
-    subtitle: String,
+    trailingText: String? = null,
     titleColor: Color? = null,
     showChevron: Boolean = true,
     onClick: () -> Unit
@@ -483,9 +473,18 @@ private fun SettingsActionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AppleIconBadge(icon, badgeColor)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, color = titleColor ?: palette.ink)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.ink3)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = titleColor ?: palette.ink,
+            modifier = Modifier.weight(1f)
+        )
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.ink2
+            )
         }
         if (showChevron) {
             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
