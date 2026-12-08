@@ -293,24 +293,24 @@ private fun MarkdownTable(
                 displayWidthUnits(table.headers.getOrNull(c).orEmpty()),
                 table.rows.maxOfOrNull { row -> displayWidthUnits(row.getOrNull(c).orEmpty()) } ?: 4
             )
-            (maxChars * 8.5f + 22f).coerceIn(72f, 210f).dp
+            (maxChars * 8.2f + 20f).coerceIn(64f, 196f).dp
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.surface)
-            .border(0.5.dp, palette.border, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (palette.isDark) Color(0xFF17171A) else Color(0xFFFAFAFC))
+            .border(0.5.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
             .horizontalScroll(rememberScrollState())
     ) {
         Column {
             // Header row
             Row(
                 modifier = Modifier
-                    .background(palette.surfaceAlt)
-                    .padding(vertical = 9.dp, horizontal = 4.dp),
+                    .background(if (palette.isDark) Color(0xFF202024) else Color(0xFFF3F4F6))
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 for (c in 0 until colCount) {

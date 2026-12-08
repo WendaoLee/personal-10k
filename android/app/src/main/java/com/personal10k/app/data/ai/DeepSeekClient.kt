@@ -6,6 +6,9 @@ import com.personal10k.app.data.local.SyncedTxEntity
 import com.personal10k.app.data.remote.MobileSnapshotDto
 import com.personal10k.app.data.security.AiConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -514,7 +517,7 @@ class DeepSeekClient {
         )
     }
 
-    private fun executeStreamingRound(
+    private suspend fun executeStreamingRound(
         url: String,
         apiKey: String,
         model: String,
@@ -548,7 +551,12 @@ class DeepSeekClient {
             .build()
 
         val acc = StreamAccumulator()
-        client.newCall(req).execute().use { resp ->
+        val call = client.newCall(req)
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        try {
+            call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string().orEmpty()
                 throw IOException(extractApiError(errBody, "DeepSeek 请求失败 (HTTP ${resp.code})"))
@@ -576,6 +584,7 @@ class DeepSeekClient {
             var lastEmitMs = 0L
 
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val line = reader.readLine() ?: break
                 val trimmed = line.trim()
                 if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
@@ -628,6 +637,9 @@ class DeepSeekClient {
             }.trim()
             onDelta(mergedR, acc.content.toString(), null)
         }
+        } finally {
+            cancelHandle.dispose()
+        }
         return acc
     }
 
@@ -660,7 +672,9 @@ class DeepSeekClient {
 工作原则：
 - 询问余额、消费统计、核对账单或查重时，先调用本地查询工具拿到真实数据再回答。
 - 询问实时市场行情、最新税法、理财产品利率或链接内容时，可调用联网搜索/网页读取工具查证。
-- 收到支付/账单截图、语音口述记账或 PDF 账单文档时，务必调用 propose_entries 工具输出结构化草稿（长图/多笔账单全部逐笔提取），再用简洁中文总结要点。
+- 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。
+- 调用 propose_entries 后，客户端会在你的回复下方自动渲染「待确认入账」卡片。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
+- 面向用户的正文回复一律使用中文交易类型（支出、收入、转账、还债等）和中文账户名，严禁直接露出 transfer、expense、Assets:... 等内部英文代码。
 - 金额一律用数字（除 mtm_stock/mtm_ins 外均为正数）；未写年份时按当前年份推断。
 
 用户的真实科目表（生成草稿时必须严格从以下 account 代码中选取）：

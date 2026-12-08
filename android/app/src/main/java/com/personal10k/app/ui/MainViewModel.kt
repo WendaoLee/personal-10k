@@ -28,6 +28,8 @@ import com.personal10k.app.data.security.ThemeMode
 import com.personal10k.app.data.update.AppReleaseInfo
 import com.personal10k.app.data.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val aiClient = DeepSeekClient()
     private val voiceRecorder = WavVoiceRecorder()
     private val audioPlayer = WavAudioPlayer()
+    private var activeAiJob: Job? = null
 
     private val _credentials = MutableStateFlow(creds.getCredentials())
     val credentials: StateFlow<PairedCredentials?> = _credentials.asStateFlow()
@@ -832,7 +835,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _aiPendingImages.value = emptyList()
         _aiPendingDocs.value = emptyList()
 
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             _isAiSending.value = true
             try {
                 val res = aiClient.chatStreaming(
@@ -870,6 +874,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isStreaming = false
                     )
                 }
+            } catch (_: CancellationException) {
+                _aiMessages.value = _aiMessages.value.map { m ->
+                    if (m.id != assistantMsgId) m
+                    else m.copy(
+                        text = m.text.ifBlank { "已停止生成" },
+                        statusNote = null,
+                        isStreaming = false
+                    )
+                }
             } catch (e: Exception) {
                 _aiMessages.value = _aiMessages.value.map { m ->
                     if (m.id != assistantMsgId) m
@@ -882,12 +895,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 _isAiSending.value = false
+                activeAiJob = null
             }
+        }
+    }
+
+    fun stopAiGeneration() {
+        activeAiJob?.cancel()
+        activeAiJob = null
+        _isAiSending.value = false
+    }
+
+    fun dismissAiDraft(msgId: String, draftId: String) {
+        _aiMessages.value = _aiMessages.value.map { msg ->
+            if (msg.id != msgId) msg
+            else msg.copy(drafts = msg.drafts.filterNot { it.id == draftId })
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        activeAiJob?.cancel()
         voiceRecorder.cancel()
         audioPlayer.stop()
     }
