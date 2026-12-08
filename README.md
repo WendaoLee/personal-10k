@@ -70,3 +70,25 @@ bun run verify
    - `ANDROID_KEY_PASSWORD`
 2. 推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）或在 Actions 页面手动点击 **Run workflow**，约 2-3 分钟即可在 Releases / Artifacts 下载签名 `.apk`。
 3. 手机安装后首次打开，扫描电脑网页端右上角菜单「手机配对 (Android)」二维码即完成绑定。
+
+---
+
+## 本地与服务器联网同步 & 防入侵快照备份
+
+建议日常电脑与手机均以线上 HTTPS 服务作为唯一实时主库，同时在本机启用定时 **只读拉取 + 熔断校验 + 不可变快照** 机制（即便线上服务器被入侵清空或勒索加密，本地历史快照绝不会被反向破坏）：
+
+1. 在本地创建 `backups/sync.config.json`（已被 `.gitignore` 忽略，不入库）：
+   ```json
+   { "remoteHost": "your-ssh-host", "remoteDir": "/home/ubuntu/personal-10k" }
+   ```
+2. 注册 Windows 定时快照任务（每 6 小时 + 登录自动补跑）：
+   ```powershell
+   .\scripts\install-backup-task.ps1 -IntervalHours 6
+   ```
+3. 手动同步 / 查看备份状态 / 灾备恢复：
+   ```powershell
+   .\scripts\sync-ledger.ps1 -Mode pull    # 从线上拉取并校验快照（自动刷新本地 ledger/）
+   .\scripts\sync-ledger.ps1 -Mode status  # 查看最新快照、本地 Git 历史与计划任务状态
+   .\scripts\sync-ledger.ps1 -Mode push    # 显式将本地账本推送到线上（先在远端自动备份）
+   .\scripts\sync-ledger.ps1 -Mode restore -PushToRemote  # 校验 SHA-256 并从最新本地快照恢复到新服务器
+   ```
