@@ -8,12 +8,15 @@ import com.personal10k.app.data.security.AiConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
@@ -34,14 +37,30 @@ data class AiDraftEntry(
     val committed: Boolean = false
 )
 
+data class AiCitation(
+    val title: String,
+    val url: String
+)
+
+data class AttachedDocument(
+    val id: String = UUID.randomUUID().toString(),
+    val fileName: String,
+    val pageCount: Int,
+    val extractedText: String
+)
+
 data class AiChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: String, // "user" | "assistant"
     val text: String,
     val reasoning: String? = null,
+    val statusNote: String? = null,
     val modelUsed: String? = null,
     val imagePreviews: List<EncodedImage> = emptyList(),
+    val documentNames: List<String> = emptyList(),
     val drafts: List<AiDraftEntry> = emptyList(),
+    val citations: List<AiCitation> = emptyList(),
+    val isStreaming: Boolean = false,
     val isError: Boolean = false
 )
 
@@ -49,14 +68,75 @@ data class AiChatResult(
     val replyText: String,
     val reasoningText: String?,
     val modelUsed: String,
-    val drafts: List<AiDraftEntry>
+    val drafts: List<AiDraftEntry>,
+    val citations: List<AiCitation>
 )
+
+private class StreamAccumulator {
+    val content = StringBuilder()
+    val reasoning = StringBuilder()
+    val citations = LinkedHashMap<String, AiCitation>()
+    private val toolMap = LinkedHashMap<Int, ToolCallBuilder>()
+
+    class ToolCallBuilder {
+        var id: String = ""
+        var name: String = ""
+        val arguments = StringBuilder()
+    }
+
+    fun appendToolDelta(arr: JSONArray) {
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val idx = item.optInt("index", i)
+            val b = toolMap.getOrPut(idx) { ToolCallBuilder() }
+            val tid = item.optString("id")
+            if (tid.isNotBlank()) b.id = tid
+            val fn = item.optJSONObject("function")
+            if (fn != null) {
+                val fnName = fn.optString("name")
+                if (fnName.isNotBlank()) b.name += fnName
+                val fnArgs = fn.optString("arguments")
+                if (fnArgs.isNotEmpty()) b.arguments.append(fnArgs)
+            }
+        }
+    }
+
+    fun appendAnnotations(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val ann = arr.optJSONObject(i) ?: continue
+            val citObj = ann.optJSONObject("url_citation") ?: ann
+            val url = citObj.optString("url").trim()
+            if (url.isNotBlank() && !citations.containsKey(url)) {
+                val title = citObj.optString("title").trim().ifBlank { url }
+                citations[url] = AiCitation(title = title, url = url)
+            }
+        }
+    }
+
+    fun buildToolCallsJson(): JSONArray? {
+        if (toolMap.isEmpty()) return null
+        val out = JSONArray()
+        for (b in toolMap.values) {
+            if (b.name.isBlank()) continue
+            out.put(JSONObject().apply {
+                put("id", b.id.ifBlank { "call_${UUID.randomUUID().toString().take(8)}" })
+                put("type", "function")
+                put("function", JSONObject().apply {
+                    put("name", b.name)
+                    put("arguments", b.arguments.toString())
+                })
+            })
+        }
+        return if (out.length() > 0) out else null
+    }
+}
 
 class DeepSeekClient {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -64,6 +144,15 @@ class DeepSeekClient {
     private fun normalizeBase(raw: String): String {
         val t = raw.trim().trimEnd('/')
         return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
+    }
+
+    private fun toolEndpoint(baseUrl: String, subPath: String): String {
+        val base = normalizeBase(baseUrl)
+        return if (base.endsWith("/v1")) "$base/tools/$subPath" else "$base/v1/tools/$subPath"
+    }
+
+    private fun isDeepSeekEndpoint(baseUrl: String, model: String): Boolean {
+        return baseUrl.contains("deepseek", ignoreCase = true) || model.startsWith("deepseek", ignoreCase = true)
     }
 
     suspend fun testConnection(config: AiConfig): List<String> = withContext(Dispatchers.IO) {
@@ -90,40 +179,157 @@ class DeepSeekClient {
         }
     }
 
-    suspend fun chat(
+    /** Official DeepSeek Speech-to-Text API: POST /v1/tools/asr (16-bit PCM WAV or Ogg Opus). */
+    suspend fun transcribeWav(config: AiConfig, wavBytes: ByteArray): String = withContext(Dispatchers.IO) {
+        if (config.apiKey.isBlank()) throw IOException("请先配置 DeepSeek API Key")
+        val url = toolEndpoint(config.baseUrl, "asr")
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                "voice.wav",
+                wavBytes.toRequestBody("audio/wav".toMediaType())
+            )
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException(extractApiError(raw, "语音识别失败 (HTTP ${resp.code})"))
+            }
+            val parsed = JSONObject(raw)
+            parsed.optString("text").trim().ifBlank { throw IOException("未识别到有效语音内容") }
+        }
+    }
+
+    /** Official DeepSeek Text-to-Speech API: POST /v1/tools/tts (returns WAV bytes). */
+    suspend fun synthesizeSpeech(config: AiConfig, text: String): ByteArray = withContext(Dispatchers.IO) {
+        if (config.apiKey.isBlank()) throw IOException("请先配置 DeepSeek API Key")
+        val clean = text.trim().take(4000)
+        if (clean.isEmpty()) throw IOException("朗读内容为空")
+        val url = toolEndpoint(config.baseUrl, "tts")
+        val payload = JSONObject().apply {
+            put("text", clean)
+            put("voice_id", config.ttsVoice.ifBlank { AiConfig.DEFAULT_TTS_VOICE })
+            put("format", "wav")
+            put("filter_markdown", true)
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            if (!resp.isSuccessful) {
+                val errTxt = bytes.toString(Charsets.UTF_8)
+                throw IOException(extractApiError(errTxt, "语音合成失败 (HTTP ${resp.code})"))
+            }
+            if (bytes.size < 44) throw IOException("语音音频返回为空")
+            bytes
+        }
+    }
+
+    /** Official DeepSeek OCR API: POST /v1/tools/ocr (PDF, DOCX, PPTX, images). */
+    suspend fun ocrDocument(
         config: AiConfig,
-        useReasoner: Boolean,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): AttachedDocument = withContext(Dispatchers.IO) {
+        if (config.apiKey.isBlank()) throw IOException("请先配置 DeepSeek API Key")
+        val url = toolEndpoint(config.baseUrl, "ocr")
+        val media = runCatching { mimeType.toMediaType() }.getOrElse { "application/octet-stream".toMediaType() }
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", fileName.ifBlank { "document.pdf" }, bytes.toRequestBody(media))
+            .addFormDataPart("purpose", "text_recognition")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException(extractApiError(raw, "文档识别失败 (HTTP ${resp.code})"))
+            }
+            val obj = JSONObject(raw)
+            val pages = obj.optJSONArray("pages") ?: JSONArray()
+            val pageCount = obj.optInt("page_count", pages.length())
+            val sb = StringBuilder()
+            for (i in 0 until pages.length()) {
+                val p = pages.optJSONObject(i) ?: continue
+                val pageText = stripOcrLayoutTokens(p.optString("text"))
+                if (pageText.isNotBlank()) {
+                    if (pages.length() > 1) sb.appendLine("--- 第 ${i + 1} 页 ---")
+                    sb.appendLine(pageText)
+                }
+            }
+            val extracted = sb.toString().trim().take(24_000)
+            if (extracted.isEmpty()) throw IOException("文档中未提取到可识别文字")
+            AttachedDocument(
+                fileName = fileName,
+                pageCount = pageCount.coerceAtLeast(1),
+                extractedText = extracted
+            )
+        }
+    }
+
+    private fun stripOcrLayoutTokens(raw: String): String {
+        return raw
+            .replace(Regex("<[｜|]box[｜|]>[\\s\\S]*?<[｜|]/box[｜|]>"), "")
+            .replace(Regex("<[｜|]ref[｜|]>([\\s\\S]*?)<[｜|]/ref[｜|]>"), "$1")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    suspend fun chatStreaming(
+        config: AiConfig,
+        useThinking: Boolean,
+        enableWebSearch: Boolean,
         history: List<AiChatMessage>,
         userText: String,
         attachedImages: List<EncodedImage>,
+        attachedDocs: List<AttachedDocument>,
         snapshot: MobileSnapshotDto?,
         accounts: List<AccountCacheEntity>,
         syncedTxs: List<SyncedTxEntity>,
-        unsynced: List<PendingEntryEntity>
+        unsynced: List<PendingEntryEntity>,
+        onProgress: (reasoning: String, content: String, statusNote: String?) -> Unit
     ): AiChatResult = withContext(Dispatchers.IO) {
         if (config.apiKey.isBlank()) {
-            throw IOException("请先在设置中填写 DeepSeek API Key")
+            throw IOException("请先配置 DeepSeek API Key")
         }
 
         val hasImages = attachedImages.isNotEmpty()
         val model = when {
             hasImages -> config.visionModel.ifBlank { AiConfig.DEFAULT_VISION_MODEL }
-            useReasoner -> config.reasonerModel.ifBlank { AiConfig.DEFAULT_REASONER_MODEL }
+            useThinking -> config.reasonerModel.ifBlank { AiConfig.DEFAULT_REASONER_MODEL }
             else -> config.chatModel.ifBlank { AiConfig.DEFAULT_CHAT_MODEL }
         }
+        val isDeepSeek = isDeepSeekEndpoint(config.baseUrl, model)
 
         val messages = JSONArray()
         messages.put(JSONObject().apply {
             put("role", "system")
-            put("content", buildSystemPrompt(snapshot, accounts))
+            put("content", buildCacheFriendlySystemPrompt(snapshot, accounts))
         })
 
-        // Include recent clean text history (keep images out of old turns to save tokens & allow text-only models)
+        // Include recent clean text history (keep images out of old turns to save tokens & allow text-only Pro models)
         for (msg in history.takeLast(10)) {
-            if (msg.isError) continue
+            if (msg.isError || msg.isStreaming) continue
             val textBody = buildString {
                 if (msg.role == "user" && msg.imagePreviews.isNotEmpty()) {
                     append("[附带 ${msg.imagePreviews.size} 张账单截图] ")
+                }
+                if (msg.role == "user" && msg.documentNames.isNotEmpty()) {
+                    append("[附带文档: ${msg.documentNames.joinToString(", ")}] ")
                 }
                 append(msg.text)
                 if (msg.role == "assistant" && msg.drafts.isNotEmpty()) {
@@ -138,10 +344,27 @@ class DeepSeekClient {
             }
         }
 
-        // Current user turn (multimodal content array if images attached, else plain text)
-        val effectivePrompt = userText.trim().ifEmpty {
-            if (hasImages) "请识别图片中的全部账单交易，结合我的科目表提取准确的记账草稿。" else ""
-        }
+        val docsContext = if (attachedDocs.isNotEmpty()) {
+            buildString {
+                for (doc in attachedDocs) {
+                    appendLine("【附带文档 OCR 提取：${doc.fileName}（共 ${doc.pageCount} 页）】")
+                    appendLine(doc.extractedText)
+                    appendLine()
+                }
+            }.trim()
+        } else ""
+
+        val effectivePrompt = buildString {
+            val u = userText.trim()
+            if (u.isNotEmpty()) appendLine(u)
+            else if (hasImages) appendLine("请识别图片中的全部账单交易，结合我的科目表提取准确的记账草稿。")
+            else if (attachedDocs.isNotEmpty()) appendLine("请解析这份文档中的账单或保单关键数据，若有需要入账的交易请整理成草稿。")
+            if (docsContext.isNotEmpty()) {
+                appendLine()
+                append(docsContext)
+            }
+        }.trim()
+
         if (hasImages) {
             val contentArr = JSONArray()
             contentArr.put(JSONObject().apply {
@@ -167,65 +390,78 @@ class DeepSeekClient {
             })
         }
 
-        val tools = buildToolsSchema()
         val proposedDrafts = mutableListOf<AiDraftEntry>()
-        val reasoningBuilder = StringBuilder()
-        var finalText = ""
+        val allReasoning = StringBuilder()
+        val allCitations = LinkedHashMap<String, AiCitation>()
+        var finalContent = ""
+        var useServerWebTools = enableWebSearch && isDeepSeek
 
         val url = "${normalizeBase(config.baseUrl)}/chat/completions"
 
-        // Up to 4 agentic tool rounds purely on-device
         for (round in 0 until 4) {
-            val reqBody = JSONObject().apply {
-                put("model", model)
-                put("messages", messages)
-                put("tools", tools)
-                put("tool_choice", "auto")
-                if (!model.contains("reasoner", ignoreCase = true)) {
-                    put("temperature", 0.2)
+            val statusLabel = when {
+                round == 0 && hasImages -> "正在识别截图..."
+                round == 0 && useServerWebTools -> "正在分析（可联网）..."
+                round == 0 && useThinking -> "正在深度思考..."
+                round == 0 -> "正在思考..."
+                else -> "正在整理结果..."
+            }
+            onProgress(allReasoning.toString(), finalContent, statusLabel)
+
+            val streamResult = try {
+                executeStreamingRound(
+                    url = url,
+                    apiKey = config.apiKey.trim(),
+                    model = model,
+                    messages = messages,
+                    tools = buildToolsSchema(includeServerWebTools = useServerWebTools),
+                    isDeepSeek = isDeepSeek,
+                    useThinking = useThinking,
+                    priorReasoning = allReasoning.toString(),
+                    onDelta = onProgress
+                )
+            } catch (e: IOException) {
+                // Graceful fallback if endpoint rejects mixing built-in web search with function tools
+                if (useServerWebTools && (e.message?.contains("400") == true || e.message?.contains("tool", ignoreCase = true) == true)) {
+                    useServerWebTools = false
+                    executeStreamingRound(
+                        url = url,
+                        apiKey = config.apiKey.trim(),
+                        model = model,
+                        messages = messages,
+                        tools = buildToolsSchema(includeServerWebTools = false),
+                        isDeepSeek = isDeepSeek,
+                        useThinking = useThinking,
+                        priorReasoning = allReasoning.toString(),
+                        onDelta = onProgress
+                    )
+                } else {
+                    throw e
                 }
             }
 
-            val req = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer ${config.apiKey.trim()}")
-                .post(reqBody.toString().toRequestBody(jsonMedia))
-                .build()
-
-            val respJson = client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IOException(extractApiError(raw, "DeepSeek 请求失败 (HTTP ${resp.code})"))
-                }
-                JSONObject(raw)
+            if (streamResult.reasoning.isNotEmpty()) {
+                if (allReasoning.isNotEmpty()) allReasoning.append("\n\n")
+                allReasoning.append(streamResult.reasoning.toString().trim())
             }
+            allCitations.putAll(streamResult.citations)
 
-            val choice = respJson.optJSONArray("choices")?.optJSONObject(0)
-                ?: throw IOException("模型返回格式异常")
-            val assistantMsg = choice.optJSONObject("message")
-                ?: throw IOException("模型未返回 message")
-
-            val reasoning = assistantMsg.optString("reasoning_content").orEmpty()
-            if (reasoning.isNotBlank()) {
-                if (reasoningBuilder.isNotEmpty()) reasoningBuilder.append("\n\n")
-                reasoningBuilder.append(reasoning.trim())
-            }
-            val content = assistantMsg.optString("content").orEmpty()
-            val toolCalls = assistantMsg.optJSONArray("tool_calls")
+            val toolCalls = streamResult.buildToolCallsJson()
+            val roundContent = streamResult.content.toString().trim()
 
             if (toolCalls == null || toolCalls.length() == 0) {
-                finalText = content.trim()
+                finalContent = roundContent
                 break
             }
 
-            // Append assistant message with tool_calls (preserving reasoning_content for reasoner within tool loop)
-            val assistantRecord = JSONObject().apply {
+            // Append assistant message with tool_calls (preserving reasoning_content per DeepSeek spec)
+            messages.put(JSONObject().apply {
                 put("role", "assistant")
-                put("content", if (content.isNotBlank()) content else JSONObject.NULL)
-                if (reasoning.isNotBlank()) put("reasoning_content", reasoning)
+                put("content", if (roundContent.isNotBlank()) roundContent else JSONObject.NULL)
+                val rNow = streamResult.reasoning.toString().trim()
+                if (rNow.isNotBlank()) put("reasoning_content", rNow)
                 put("tool_calls", toolCalls)
-            }
-            messages.put(assistantRecord)
+            })
 
             for (i in 0 until toolCalls.length()) {
                 val tc = toolCalls.optJSONObject(i) ?: continue
@@ -234,6 +470,15 @@ class DeepSeekClient {
                 val fnName = fn?.optString("name").orEmpty()
                 val argsRaw = fn?.optString("arguments").orEmpty()
                 val args = runCatching { JSONObject(argsRaw) }.getOrDefault(JSONObject())
+
+                val toolStatus = when (fnName) {
+                    "get_financial_summary" -> "正在读取财报摘要..."
+                    "get_account_balances" -> "正在核对账户余额..."
+                    "search_transactions" -> "正在检索本地流水..."
+                    "propose_entries" -> "正在校验记账草稿..."
+                    else -> "正在处理..."
+                }
+                onProgress(allReasoning.toString(), roundContent, toolStatus)
 
                 val toolResult = executeLocalTool(
                     name = fnName,
@@ -252,39 +497,156 @@ class DeepSeekClient {
             }
         }
 
-        // Defensive fallback if model wrote a JSON block instead of calling propose_entries
-        if (proposedDrafts.isEmpty() && finalText.contains("\"entries\"")) {
-            extractFallbackDraftsFromText(finalText, snapshot, accounts, syncedTxs, unsynced, proposedDrafts)
+        if (proposedDrafts.isEmpty() && finalContent.contains("\"entries\"")) {
+            extractFallbackDraftsFromText(finalContent, snapshot, accounts, syncedTxs, unsynced, proposedDrafts)
         }
 
-        if (finalText.isBlank() && proposedDrafts.isNotEmpty()) {
-            finalText = "已识别并整理出 ${proposedDrafts.size} 笔记账草稿，请核对下方信息后确认入账。"
+        if (finalContent.isBlank() && proposedDrafts.isNotEmpty()) {
+            finalContent = "已识别并整理出 ${proposedDrafts.size} 笔记账草稿，请核对下方卡片后确认入账。"
         }
 
         AiChatResult(
-            replyText = finalText.ifBlank { "已完成处理。" },
-            reasoningText = reasoningBuilder.toString().takeIf { it.isNotBlank() },
+            replyText = finalContent.ifBlank { "已完成处理。" },
+            reasoningText = allReasoning.toString().takeIf { it.isNotBlank() },
             modelUsed = model,
-            drafts = proposedDrafts.toList()
+            drafts = proposedDrafts.toList(),
+            citations = allCitations.values.toList()
         )
     }
 
-    private fun buildSystemPrompt(
+    private fun executeStreamingRound(
+        url: String,
+        apiKey: String,
+        model: String,
+        messages: JSONArray,
+        tools: JSONArray,
+        isDeepSeek: Boolean,
+        useThinking: Boolean,
+        priorReasoning: String,
+        onDelta: (reasoning: String, content: String, statusNote: String?) -> Unit
+    ): StreamAccumulator {
+        val reqBody = JSONObject().apply {
+            put("model", model)
+            put("messages", messages)
+            put("tools", tools)
+            put("tool_choice", "auto")
+            put("stream", true)
+            if (isDeepSeek) {
+                put("thinking", JSONObject().put("type", if (useThinking) "enabled" else "disabled"))
+            }
+            // Per DeepSeek docs: do NOT send temperature when thinking mode is enabled
+            if (!useThinking && !model.contains("reasoner", ignoreCase = true)) {
+                put("temperature", 0.2)
+            }
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $apiKey")
+            .header("Accept", "text/event-stream")
+            .post(reqBody.toString().toRequestBody(jsonMedia))
+            .build()
+
+        val acc = StreamAccumulator()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty()
+                throw IOException(extractApiError(errBody, "DeepSeek 请求失败 (HTTP ${resp.code})"))
+            }
+
+            val contentType = resp.header("Content-Type").orEmpty()
+            if (!contentType.contains("event-stream", ignoreCase = true)) {
+                // Non-streaming fallback if custom proxy ignored stream=true
+                val raw = resp.body?.string().orEmpty()
+                val obj = JSONObject(raw)
+                val msg = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                if (msg != null) {
+                    val r = msg.optString("reasoning_content")
+                    val c = msg.optString("content")
+                    if (r.isNotBlank()) acc.reasoning.append(r)
+                    if (c.isNotBlank()) acc.content.append(c)
+                    acc.appendAnnotations(msg.optJSONArray("annotations"))
+                    msg.optJSONArray("tool_calls")?.let { acc.appendToolDelta(it) }
+                }
+                return acc
+            }
+
+            val stream = resp.body?.byteStream() ?: throw IOException("响应流为空")
+            val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
+            var lastEmitMs = 0L
+
+            while (true) {
+                val line = reader.readLine() ?: break
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
+                if (!trimmed.startsWith("data:")) continue
+                val data = trimmed.removePrefix("data:").trim()
+                if (data == "[DONE]") break
+
+                val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                val delta = choice.optJSONObject("delta") ?: continue
+
+                var changed = false
+                if (!delta.isNull("reasoning_content")) {
+                    val rChunk = delta.optString("reasoning_content")
+                    if (rChunk.isNotEmpty()) {
+                        acc.reasoning.append(rChunk)
+                        changed = true
+                    }
+                }
+                if (!delta.isNull("content")) {
+                    val cChunk = delta.optString("content")
+                    if (cChunk.isNotEmpty()) {
+                        acc.content.append(cChunk)
+                        changed = true
+                    }
+                }
+                delta.optJSONArray("tool_calls")?.let {
+                    acc.appendToolDelta(it)
+                }
+                acc.appendAnnotations(delta.optJSONArray("annotations"))
+
+                if (changed) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 55L) {
+                        lastEmitMs = now
+                        val mergedR = buildString {
+                            if (priorReasoning.isNotBlank()) append(priorReasoning).append("\n\n")
+                            append(acc.reasoning)
+                        }.trim()
+                        val note = if (acc.content.isEmpty() && acc.reasoning.isNotEmpty()) "正在深度思考..." else null
+                        onDelta(mergedR, acc.content.toString(), note)
+                    }
+                }
+            }
+
+            // Final flush after stream completes
+            val mergedR = buildString {
+                if (priorReasoning.isNotBlank()) append(priorReasoning).append("\n\n")
+                append(acc.reasoning)
+            }.trim()
+            onDelta(mergedR, acc.content.toString(), null)
+        }
+        return acc
+    }
+
+    /**
+     * Prefix-stable system prompt designed to maximize DeepSeek automatic KV Context Cache hits ($0.003/1M).
+     * Static rules & Chart of Accounts come FIRST; dynamic date/balances come at the end.
+     */
+    private fun buildCacheFriendlySystemPrompt(
         snapshot: MobileSnapshotDto?,
         accounts: List<AccountCacheEntity>
     ): String {
+        val staticAccounts = accounts.joinToString("\n") { a ->
+            "- ${a.account} | ${a.name} (${a.root})"
+        }
         val today = LocalDate.now().toString()
         val closedThrough = snapshot?.closedThrough ?: "尚未冻结"
-        val accLines = accounts.joinToString("\n") { a ->
-            "- ${a.account} | ${a.name} (${a.root}, 当前余额 ${String.format(Locale.US, "%.2f", a.balance)} CNY)"
-        }
+
         return """
 你是用户的个人 US GAAP / Form 10-K 复式财务助手。回答简洁、准确、说人话，绝不编造不存在的账本数据或科目代码。
-当前日期：$today
-账本冻结截止日：$closedThrough（任何 <= 冻结截止日的交易不可直接入账，需提醒用户先撤销冻结）
-
-用户的真实科目表（生成草稿时必须严格从以下 account 代码中选取）：
-$accLines
 
 核心记账规则：
 1. 日常消费 -> type="expense", category=Expenses:*, payAccount=支付账户(Assets:Cash:*/A_MMF/信用卡/美团月付)
@@ -295,14 +657,32 @@ $accLines
 6. 收到公司报销打款 -> type="reimburse_get", category="", payAccount=收款账户
 7. 股票或保单市值重估(OCI) -> type="mtm_stock" 或 "mtm_ins", amount可正可负(浮盈为正/浮亏为负), category填对应资产科目, payAccount=""
 
-工作方式：
-- 当用户询问余额、消费统计、核对账单或查重时，先调用只读查询工具拿到真实数据再回答。
-- 当用户发送支付/账单截图，或口述需要记账的交易时，务必调用 propose_entries 工具输出结构化草稿（长图多笔消费全部逐笔提取），然后用简洁中文说明核对要点。
-- 截图里如果未写年份，默认按当前年份 ${today.substring(0, 4)} 推断；金额一律用数字（除 mtm_stock/mtm_ins 外均为正数）。
+工作原则：
+- 询问余额、消费统计、核对账单或查重时，先调用本地查询工具拿到真实数据再回答。
+- 询问实时市场行情、最新税法、理财产品利率或链接内容时，可调用联网搜索/网页读取工具查证。
+- 收到支付/账单截图、语音口述记账或 PDF 账单文档时，务必调用 propose_entries 工具输出结构化草稿（长图/多笔账单全部逐笔提取），再用简洁中文总结要点。
+- 金额一律用数字（除 mtm_stock/mtm_ins 外均为正数）；未写年份时按当前年份推断。
+
+用户的真实科目表（生成草稿时必须严格从以下 account 代码中选取）：
+$staticAccounts
+
+--- 动态账本状态 ---
+当前日期：$today
+账本冻结截止日：$closedThrough（任何 <= 冻结截止日的交易不可直接入账，需提醒用户先撤销冻结）
         """.trimIndent()
     }
 
-    private fun buildToolsSchema(): JSONArray = JSONArray().apply {
+    private fun buildToolsSchema(includeServerWebTools: Boolean): JSONArray = JSONArray().apply {
+        if (includeServerWebTools) {
+            put(JSONObject().apply {
+                put("type", "deepseek_web_search")
+                put("name", "deepseek_web_search")
+            })
+            put(JSONObject().apply {
+                put("type", "deepseek_read_url")
+                put("name", "deepseek_read_url")
+            })
+        }
         put(toolDef(
             name = "get_financial_summary",
             desc = "获取用户当前账本的核心财务摘要（总资产、总负债、净资产、流动净钱、本月/本期收支与冻结截止日）",

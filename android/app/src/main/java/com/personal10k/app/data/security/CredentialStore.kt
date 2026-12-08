@@ -17,15 +17,17 @@ data class AiConfig(
     val baseUrl: String = DEFAULT_BASE_URL,
     val visionModel: String = DEFAULT_VISION_MODEL,
     val chatModel: String = DEFAULT_CHAT_MODEL,
-    val reasonerModel: String = DEFAULT_REASONER_MODEL
+    val reasonerModel: String = DEFAULT_REASONER_MODEL,
+    val ttsVoice: String = DEFAULT_TTS_VOICE
 ) {
     val isConfigured: Boolean get() = apiKey.isNotBlank()
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.deepseek.com"
         const val DEFAULT_VISION_MODEL = "deepseek-flash"
-        const val DEFAULT_CHAT_MODEL = "deepseek-chat"
-        const val DEFAULT_REASONER_MODEL = "deepseek-reasoner"
+        const val DEFAULT_CHAT_MODEL = "deepseek-flash"
+        const val DEFAULT_REASONER_MODEL = "deepseek-v4-pro"
+        const val DEFAULT_TTS_VOICE = "stella"
     }
 }
 
@@ -114,12 +116,15 @@ class CredentialStore(context: Context) {
             .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_CHAT_MODEL }
         val reasoner = uiPrefs.getString(KEY_AI_REASONER_MODEL, AiConfig.DEFAULT_REASONER_MODEL)
             .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_REASONER_MODEL }
+        val ttsVoice = uiPrefs.getString(KEY_AI_TTS_VOICE, AiConfig.DEFAULT_TTS_VOICE)
+            .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_TTS_VOICE }
         return AiConfig(
             apiKey = key,
             baseUrl = baseUrl,
             visionModel = vision,
             chatModel = chat,
-            reasonerModel = reasoner
+            reasonerModel = reasoner,
+            ttsVoice = ttsVoice
         )
     }
 
@@ -132,6 +137,7 @@ class CredentialStore(context: Context) {
             .putString(KEY_AI_VISION_MODEL, cfg.visionModel.trim().ifEmpty { AiConfig.DEFAULT_VISION_MODEL })
             .putString(KEY_AI_CHAT_MODEL, cfg.chatModel.trim().ifEmpty { AiConfig.DEFAULT_CHAT_MODEL })
             .putString(KEY_AI_REASONER_MODEL, cfg.reasonerModel.trim().ifEmpty { AiConfig.DEFAULT_REASONER_MODEL })
+            .putString(KEY_AI_TTS_VOICE, cfg.ttsVoice.trim().ifEmpty { AiConfig.DEFAULT_TTS_VOICE })
             .apply()
     }
 
@@ -203,5 +209,6 @@ class CredentialStore(context: Context) {
         private const val KEY_AI_VISION_MODEL = "ai_vision_model"
         private const val KEY_AI_CHAT_MODEL = "ai_chat_model"
         private const val KEY_AI_REASONER_MODEL = "ai_reasoner_model"
+        private const val KEY_AI_TTS_VOICE = "ai_tts_voice"
     }
 }

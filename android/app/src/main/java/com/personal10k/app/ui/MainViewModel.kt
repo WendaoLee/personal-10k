@@ -2,14 +2,18 @@ package com.personal10k.app.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal10k.app.data.LedgerRepository
 import com.personal10k.app.data.ai.AiChatMessage
 import com.personal10k.app.data.ai.AiDraftEntry
+import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.DeepSeekClient
 import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.ImageEncoder
+import com.personal10k.app.data.ai.WavAudioPlayer
+import com.personal10k.app.data.ai.WavVoiceRecorder
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.AppDatabase
 import com.personal10k.app.data.local.PendingEntryEntity
@@ -23,12 +27,14 @@ import com.personal10k.app.data.security.PairedCredentials
 import com.personal10k.app.data.security.ThemeMode
 import com.personal10k.app.data.update.AppReleaseInfo
 import com.personal10k.app.data.update.AppUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -56,6 +62,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = LedgerRepository(db, api, creds)
     private val updater = AppUpdater()
     private val aiClient = DeepSeekClient()
+    private val voiceRecorder = WavVoiceRecorder()
+    private val audioPlayer = WavAudioPlayer()
 
     private val _credentials = MutableStateFlow(creds.getCredentials())
     val credentials: StateFlow<PairedCredentials?> = _credentials.asStateFlow()
@@ -87,6 +95,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiPendingImages = MutableStateFlow<List<EncodedImage>>(emptyList())
     val aiPendingImages: StateFlow<List<EncodedImage>> = _aiPendingImages.asStateFlow()
 
+    private val _aiPendingDocs = MutableStateFlow<List<AttachedDocument>>(emptyList())
+    val aiPendingDocs: StateFlow<List<AttachedDocument>> = _aiPendingDocs.asStateFlow()
+
+    private val _isOcringDoc = MutableStateFlow(false)
+    val isOcringDoc: StateFlow<Boolean> = _isOcringDoc.asStateFlow()
+
     private val _isAiSending = MutableStateFlow(false)
     val isAiSending: StateFlow<Boolean> = _isAiSending.asStateFlow()
 
@@ -98,6 +112,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _aiUseReasoner = MutableStateFlow(false)
     val aiUseReasoner: StateFlow<Boolean> = _aiUseReasoner.asStateFlow()
+
+    private val _aiWebSearch = MutableStateFlow(true)
+    val aiWebSearch: StateFlow<Boolean> = _aiWebSearch.asStateFlow()
+
+    private val _isRecordingVoice = MutableStateFlow(false)
+    val isRecordingVoice: StateFlow<Boolean> = _isRecordingVoice.asStateFlow()
+
+    private val _isTranscribingVoice = MutableStateFlow(false)
+    val isTranscribingVoice: StateFlow<Boolean> = _isTranscribingVoice.asStateFlow()
+
+    private val _speakingMessageId = MutableStateFlow<String?>(null)
+    val speakingMessageId: StateFlow<String?> = _speakingMessageId.asStateFlow()
+
+    private val _loadingTtsMessageId = MutableStateFlow<String?>(null)
+    val loadingTtsMessageId: StateFlow<String?> = _loadingTtsMessageId.asStateFlow()
 
     private val _openAiRequested = MutableStateFlow(false)
     val openAiRequested: StateFlow<Boolean> = _openAiRequested.asStateFlow()
@@ -606,6 +635,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _aiUseReasoner.value = !_aiUseReasoner.value
     }
 
+    fun toggleAiWebSearch() {
+        _aiWebSearch.value = !_aiWebSearch.value
+    }
+
     fun attachAiImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -628,10 +661,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _aiPendingImages.value = _aiPendingImages.value.filterNot { it.id == id }
     }
 
+    fun attachAiDocument(uri: Uri) {
+        val cfg = _aiConfig.value
+        if (!cfg.isConfigured) {
+            _banner.value = UiBanner("请先配置 DeepSeek API Key", isError = true)
+            return
+        }
+        if (_isOcringDoc.value) return
+        viewModelScope.launch {
+            _isOcringDoc.value = true
+            try {
+                val (fileName, mime, bytes) = withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    val resolver = app.contentResolver
+                    val detectedMime = resolver.getType(uri) ?: "application/pdf"
+                    var detectedName = "document.pdf"
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) detectedName = c.getString(idx) ?: detectedName
+                        }
+                    }
+                    val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法读取所选文档")
+                    Triple(detectedName, detectedMime, rawBytes)
+                }
+                if (bytes.size > 15 * 1024 * 1024) {
+                    throw IllegalStateException("文档过大（超过 15 MB）")
+                }
+                val doc = aiClient.ocrDocument(cfg, fileName, mime, bytes)
+                _aiPendingDocs.value = (_aiPendingDocs.value + doc).takeLast(3)
+                _banner.value = UiBanner("已识别 ${doc.fileName}（${doc.pageCount} 页）")
+            } catch (e: Exception) {
+                _banner.value = UiBanner("文档 OCR 失败：${e.message}", isError = true)
+            } finally {
+                _isOcringDoc.value = false
+            }
+        }
+    }
+
+    fun removeAiPendingDoc(id: String) {
+        _aiPendingDocs.value = _aiPendingDocs.value.filterNot { it.id == id }
+    }
+
+    fun startVoiceRecording() {
+        val cfg = _aiConfig.value
+        if (!cfg.isConfigured) {
+            _banner.value = UiBanner("请先配置 DeepSeek API Key", isError = true)
+            return
+        }
+        if (_isRecordingVoice.value || _isTranscribingVoice.value || _isAiSending.value) return
+        audioPlayer.stop()
+        _speakingMessageId.value = null
+        runCatching {
+            voiceRecorder.start()
+            _isRecordingVoice.value = true
+        }.onFailure { err ->
+            _isRecordingVoice.value = false
+            _banner.value = UiBanner(err.message ?: "启动录音失败", isError = true)
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        voiceRecorder.cancel()
+        _isRecordingVoice.value = false
+    }
+
+    fun stopVoiceRecordingAndSend() {
+        if (!_isRecordingVoice.value) return
+        _isRecordingVoice.value = false
+        viewModelScope.launch {
+            val wavPair = withContext(Dispatchers.IO) { voiceRecorder.stopAndBuildWav() }
+            if (wavPair == null) {
+                _banner.value = UiBanner("说话时间太短，请重试")
+                return@launch
+            }
+            val (wavBytes, _) = wavPair
+            _isTranscribingVoice.value = true
+            try {
+                val transcript = aiClient.transcribeWav(_aiConfig.value, wavBytes)
+                _isTranscribingVoice.value = false
+                sendAiMessage(transcript)
+            } catch (e: Exception) {
+                _isTranscribingVoice.value = false
+                _banner.value = UiBanner("语音识别失败：${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun toggleSpeakMessage(msgId: String, text: String) {
+        if (_speakingMessageId.value == msgId) {
+            audioPlayer.stop()
+            _speakingMessageId.value = null
+            return
+        }
+        val cfg = _aiConfig.value
+        if (!cfg.isConfigured) {
+            _banner.value = UiBanner("请先配置 DeepSeek API Key", isError = true)
+            return
+        }
+        audioPlayer.stop()
+        _speakingMessageId.value = null
+        viewModelScope.launch {
+            _loadingTtsMessageId.value = msgId
+            try {
+                val wavBytes = aiClient.synthesizeSpeech(cfg, text)
+                _loadingTtsMessageId.value = null
+                _speakingMessageId.value = msgId
+                audioPlayer.playWav(
+                    context = getApplication(),
+                    wavBytes = wavBytes,
+                    onComplete = {
+                        if (_speakingMessageId.value == msgId) _speakingMessageId.value = null
+                    },
+                    onError = { err ->
+                        if (_speakingMessageId.value == msgId) _speakingMessageId.value = null
+                        _banner.value = UiBanner(err, isError = true)
+                    }
+                )
+            } catch (e: Exception) {
+                _loadingTtsMessageId.value = null
+                _banner.value = UiBanner("语音朗读失败：${e.message}", isError = true)
+            }
+        }
+    }
+
     fun clearAiChat() {
         if (_isAiSending.value) return
+        audioPlayer.stop()
+        _speakingMessageId.value = null
         _aiMessages.value = emptyList()
         _aiPendingImages.value = emptyList()
+        _aiPendingDocs.value = emptyList()
     }
 
     fun sendAiMessage(rawText: String) {
@@ -643,50 +804,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val text = rawText.trim()
         val images = _aiPendingImages.value
-        if (text.isEmpty() && images.isEmpty()) return
+        val docs = _aiPendingDocs.value
+        if (text.isEmpty() && images.isEmpty() && docs.isEmpty()) return
 
         val historySnapshot = _aiMessages.value
+        val displayUserText = text.ifEmpty {
+            when {
+                images.isNotEmpty() -> "请识别截图中的账单并整理记账草稿"
+                else -> "请解析附带文档中的账单或关键数据"
+            }
+        }
         val userMsg = AiChatMessage(
             role = "user",
-            text = text.ifEmpty { "请识别截图中的账单并整理记账草稿" },
-            imagePreviews = images
+            text = displayUserText,
+            imagePreviews = images,
+            documentNames = docs.map { it.fileName }
         )
-        _aiMessages.value = historySnapshot + userMsg
+        val assistantMsgId = UUID.randomUUID().toString()
+        val placeholderAssistant = AiChatMessage(
+            id = assistantMsgId,
+            role = "assistant",
+            text = "",
+            statusNote = "正在连接 DeepSeek...",
+            isStreaming = true
+        )
+        _aiMessages.value = historySnapshot + userMsg + placeholderAssistant
         _aiPendingImages.value = emptyList()
+        _aiPendingDocs.value = emptyList()
 
         viewModelScope.launch {
             _isAiSending.value = true
             try {
-                val res = aiClient.chat(
+                val res = aiClient.chatStreaming(
                     config = cfg,
-                    useReasoner = _aiUseReasoner.value,
+                    useThinking = _aiUseReasoner.value,
+                    enableWebSearch = _aiWebSearch.value,
                     history = historySnapshot,
                     userText = text,
                     attachedImages = images,
+                    attachedDocs = docs,
                     snapshot = snapshot.value,
                     accounts = cachedAccounts.value,
                     syncedTxs = syncedTxs.value,
-                    unsynced = unsyncedEntries.value
+                    unsynced = unsyncedEntries.value,
+                    onProgress = { reasoning, content, statusNote ->
+                        _aiMessages.value = _aiMessages.value.map { m ->
+                            if (m.id != assistantMsgId) m
+                            else m.copy(
+                                text = content,
+                                reasoning = reasoning.takeIf { it.isNotBlank() },
+                                statusNote = statusNote
+                            )
+                        }
+                    }
                 )
-                val assistantMsg = AiChatMessage(
-                    role = "assistant",
-                    text = res.replyText,
-                    reasoning = res.reasoningText,
-                    modelUsed = res.modelUsed,
-                    drafts = res.drafts
-                )
-                _aiMessages.value = _aiMessages.value + assistantMsg
+                _aiMessages.value = _aiMessages.value.map { m ->
+                    if (m.id != assistantMsgId) m
+                    else m.copy(
+                        text = res.replyText,
+                        reasoning = res.reasoningText,
+                        statusNote = null,
+                        modelUsed = res.modelUsed,
+                        drafts = res.drafts,
+                        citations = res.citations,
+                        isStreaming = false
+                    )
+                }
             } catch (e: Exception) {
-                val errMsg = AiChatMessage(
-                    role = "assistant",
-                    text = e.message ?: "请求 DeepSeek 失败，请检查网络或 API Key",
-                    isError = true
-                )
-                _aiMessages.value = _aiMessages.value + errMsg
+                _aiMessages.value = _aiMessages.value.map { m ->
+                    if (m.id != assistantMsgId) m
+                    else m.copy(
+                        text = e.message ?: "请求 DeepSeek 失败，请检查网络或 API Key",
+                        statusNote = null,
+                        isStreaming = false,
+                        isError = true
+                    )
+                }
             } finally {
                 _isAiSending.value = false
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceRecorder.cancel()
+        audioPlayer.stop()
     }
 
     fun updateAiDraft(msgId: String, updated: AiDraftEntry) {

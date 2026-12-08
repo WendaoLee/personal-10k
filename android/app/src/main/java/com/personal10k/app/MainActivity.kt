@@ -208,10 +208,17 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val aiConfig by vm.aiConfig.collectAsState()
     val aiMessages by vm.aiMessages.collectAsState()
     val aiPendingImages by vm.aiPendingImages.collectAsState()
+    val aiPendingDocs by vm.aiPendingDocs.collectAsState()
+    val isOcringDoc by vm.isOcringDoc.collectAsState()
     val isAiSending by vm.isAiSending.collectAsState()
     val isTestingAiConfig by vm.isTestingAiConfig.collectAsState()
     val aiConfigTestResult by vm.aiConfigTestResult.collectAsState()
     val aiUseReasoner by vm.aiUseReasoner.collectAsState()
+    val aiWebSearch by vm.aiWebSearch.collectAsState()
+    val isRecordingVoice by vm.isRecordingVoice.collectAsState()
+    val isTranscribingVoice by vm.isTranscribingVoice.collectAsState()
+    val speakingMessageId by vm.speakingMessageId.collectAsState()
+    val loadingTtsMessageId by vm.loadingTtsMessageId.collectAsState()
     val openAiRequested by vm.openAiRequested.collectAsState()
     val updateState by vm.updateState.collectAsState()
 
@@ -252,19 +259,33 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 aiConfig = aiConfig,
                 messages = aiMessages,
                 pendingImages = aiPendingImages,
+                pendingDocs = aiPendingDocs,
+                isOcringDoc = isOcringDoc,
                 isSending = isAiSending,
                 isTestingConfig = isTestingAiConfig,
                 configTestResult = aiConfigTestResult,
                 useReasoner = aiUseReasoner,
+                webSearchEnabled = aiWebSearch,
+                isRecordingVoice = isRecordingVoice,
+                isTranscribingVoice = isTranscribingVoice,
+                speakingMessageId = speakingMessageId,
+                loadingTtsMessageId = loadingTtsMessageId,
                 accounts = accounts,
                 accountOrder = accountOrder,
                 masked = masked,
                 onToggleReasoner = vm::toggleAiReasoner,
+                onToggleWebSearch = vm::toggleAiWebSearch,
                 onSaveAiConfig = vm::saveAiConfig,
                 onTestAiConfig = vm::testAiConfig,
                 onClearConfigTestResult = vm::clearAiConfigTestResult,
                 onAttachUris = vm::attachAiImages,
                 onRemovePendingImage = vm::removeAiPendingImage,
+                onAttachDocument = vm::attachAiDocument,
+                onRemovePendingDoc = vm::removeAiPendingDoc,
+                onStartVoice = vm::startVoiceRecording,
+                onStopVoiceAndSend = vm::stopVoiceRecordingAndSend,
+                onCancelVoice = vm::cancelVoiceRecording,
+                onToggleSpeak = vm::toggleSpeakMessage,
                 onSend = vm::sendAiMessage,
                 onUpdateDraft = vm::updateAiDraft,
                 onCommitDraft = vm::commitAiDraft,
