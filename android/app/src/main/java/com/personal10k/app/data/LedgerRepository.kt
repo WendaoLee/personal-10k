@@ -193,6 +193,7 @@ class LedgerRepository(
                     primaryName = t.primaryName,
                     counterAccount = t.counterAccount,
                     counterName = t.counterName,
+                    postingsJson = api.json.encodeToString(t.postings),
                     sortOrder = idx
                 )
             }
@@ -232,7 +233,8 @@ class LedgerRepository(
                     sb.appendLine("  ${"Assets:Receivables:Company".padEnd(36)} -${fmt2(absAmt)} CNY")
                 }
                 "mtm_stock", "mtm_ins" -> {
-                    val acc = if (e.type == "mtm_stock") "Assets:Broker:Stocks" else "Assets:Invest:Insurance"
+                    val acc = if (e.type == "mtm_stock") "Assets:Broker:Stocks"
+                    else e.category.ifBlank { "Assets:Invest:Insurance:WholeLife" }
                     val s1 = if (e.amount >= 0) fmt2(absAmt) else "-${fmt2(absAmt)}"
                     val s2 = if (e.amount >= 0) "-${fmt2(absAmt)}" else fmt2(absAmt)
                     sb.appendLine("  ${acc.padEnd(36)} $s1 CNY")

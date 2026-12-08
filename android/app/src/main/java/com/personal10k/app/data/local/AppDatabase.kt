@@ -11,6 +11,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 object EntrySyncStatus {
@@ -57,6 +59,7 @@ data class SyncedTxEntity(
     val primaryName: String,
     val counterAccount: String,
     val counterName: String,
+    val postingsJson: String = "[]",
     val sortOrder: Int
 )
 
@@ -158,7 +161,7 @@ interface SnapshotCacheDao {
         SyncedTxEntity::class,
         SnapshotCacheEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -171,6 +174,12 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var instance: AppDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE synced_txs ADD COLUMN postingsJson TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -178,7 +187,8 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "personal10k.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }
             }

@@ -1065,6 +1065,13 @@ export interface MobileSnapshot {
     primaryName: string;
     counterAccount: string;
     counterName: string;
+    postings: Array<{
+      account: string;
+      name: string;
+      amount: number;
+      side: "DR" | "CR";
+      currency: string;
+    }>;
   }>;
 }
 
@@ -1133,6 +1140,16 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
 
       const pAcc = primary?.account ?? "";
       const cAcc = counter?.account ?? "";
+      const postings = tx.postings
+        .filter((p) => Math.abs(p.costCny) > 0.0001 || Math.abs(p.units) > 0.0001)
+        .map((p) => ({
+          account: p.account,
+          name: compiled.accounts[p.account]?.name ?? p.account,
+          amount: r2(Math.abs(p.costCny)),
+          side: (p.costCny >= 0 ? "DR" : "CR") as "DR" | "CR",
+          currency: p.currency
+        }));
+
       return {
         id: tx.id,
         clientId: tx.clientId,
@@ -1144,7 +1161,8 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
         primaryAccount: pAcc,
         primaryName: compiled.accounts[pAcc]?.name ?? pAcc,
         counterAccount: cAcc,
-        counterName: compiled.accounts[cAcc]?.name ?? cAcc
+        counterName: compiled.accounts[cAcc]?.name ?? cAcc,
+        postings
       };
     });
 

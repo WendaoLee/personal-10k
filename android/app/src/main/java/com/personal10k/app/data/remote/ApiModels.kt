@@ -141,6 +141,15 @@ data class MobileAccountDto(
 )
 
 @Serializable
+data class MobilePostingDto(
+    val account: String = "",
+    val name: String = "",
+    val amount: Double = 0.0,
+    val side: String = "DR",
+    val currency: String = "CNY"
+)
+
+@Serializable
 data class MobileTxDto(
     val id: String,
     val clientId: String? = null,
@@ -152,7 +161,8 @@ data class MobileTxDto(
     val primaryAccount: String = "",
     val primaryName: String = "",
     val counterAccount: String = "",
-    val counterName: String = ""
+    val counterName: String = "",
+    val postings: List<MobilePostingDto> = emptyList()
 )
 
 @Serializable

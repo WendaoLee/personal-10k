@@ -43,6 +43,18 @@ for (const book of booksToTest) {
     console.error(`FAILED mobile snapshot check for ${book}`);
     process.exit(1);
   }
+  for (const tx of snap.recentTxs) {
+    if (!tx.postings || tx.postings.length < 2) {
+      console.error(`FAILED mobile snapshot postings missing for ${book} tx=${tx.id}`);
+      process.exit(1);
+    }
+    const drSum = Math.round(tx.postings.filter((p) => p.side === "DR").reduce((s, p) => s + p.amount, 0) * 100) / 100;
+    const crSum = Math.round(tx.postings.filter((p) => p.side === "CR").reduce((s, p) => s + p.amount, 0) * 100) / 100;
+    if (Math.abs(drSum - crSum) > 0.05) {
+      console.error(`FAILED mobile snapshot postings imbalance for ${book} tx=${tx.id}: DR=${drSum} CR=${crSum}`);
+      process.exit(1);
+    }
+  }
 }
 
 const wasm = await getWasm();

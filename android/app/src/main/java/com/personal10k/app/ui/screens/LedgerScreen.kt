@@ -15,13 +15,16 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -47,9 +50,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,11 +60,76 @@ import androidx.compose.ui.unit.sp
 import com.personal10k.app.data.local.EntrySyncStatus
 import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
+import com.personal10k.app.data.remote.MobilePostingDto
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
+import kotlin.math.abs
+
+private val ledgerPostingJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+}
+
+private data class ResolvedPostings(
+    val postings: List<MobilePostingDto>,
+    val isFromServer: Boolean
+)
+
+private fun parseServerPostings(rawJson: String): List<MobilePostingDto> {
+    if (rawJson.isBlank() || rawJson == "[]") return emptyList()
+    return runCatching { ledgerPostingJson.decodeFromString<List<MobilePostingDto>>(rawJson) }
+        .getOrDefault(emptyList())
+}
+
+private fun resolvePostings(tx: SyncedTxEntity): ResolvedPostings {
+    val parsed = parseServerPostings(tx.postingsJson)
+    if (parsed.isNotEmpty()) return ResolvedPostings(parsed, isFromServer = true)
+
+    // Legacy cache fallback before user pulls fresh snapshot from server
+    if (tx.direction == "opening") {
+        return ResolvedPostings(emptyList(), isFromServer = false)
+    }
+    val mag = abs(tx.amount)
+    val drPrimary = when {
+        tx.direction == "income" -> false
+        tx.direction == "oci" && tx.amount < 0 -> false
+        else -> true
+    }
+    val dr = if (drPrimary) {
+        MobilePostingDto(account = tx.primaryAccount, name = tx.primaryName, amount = mag, side = "DR")
+    } else {
+        MobilePostingDto(account = tx.counterAccount, name = tx.counterName, amount = mag, side = "DR")
+    }
+    val cr = if (drPrimary) {
+        MobilePostingDto(account = tx.counterAccount, name = tx.counterName, amount = mag, side = "CR")
+    } else {
+        MobilePostingDto(account = tx.primaryAccount, name = tx.primaryName, amount = mag, side = "CR")
+    }
+    return ResolvedPostings(listOf(dr, cr), isFromServer = false)
+}
+
+private fun resolvePendingPostings(item: PendingEntryEntity): List<MobilePostingDto> {
+    val mag = abs(item.amount)
+    val (drAcc, crAcc) = when (item.type) {
+        "income" -> item.payAccount to item.category
+        "reimburse_pay" -> "Assets:Receivables:Company" to item.payAccount
+        "reimburse_get" -> item.payAccount to "Assets:Receivables:Company"
+        "mtm_stock", "mtm_ins" -> {
+            val asset = if (item.type == "mtm_stock") "Assets:Broker:Stocks"
+            else item.category.ifBlank { "Assets:Invest:Insurance:WholeLife" }
+            if (item.amount >= 0) asset to "Equity:OCI:Manual" else "Equity:OCI:Manual" to asset
+        }
+        else -> item.category to item.payAccount
+    }
+    return listOf(
+        MobilePostingDto(account = drAcc, name = drAcc.substringAfterLast(':'), amount = mag, side = "DR"),
+        MobilePostingDto(account = crAcc, name = crAcc.substringAfterLast(':'), amount = mag, side = "CR")
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,17 +155,24 @@ fun LedgerScreen(
                 tx.narration.lowercase().contains(q) ||
                 tx.primaryName.lowercase().contains(q) ||
                 tx.counterName.lowercase().contains(q) ||
+                tx.postingsJson.lowercase().contains(q) ||
                 tx.date.contains(q)
         }
     }
 
-    // Group synced ledger cleanly by date (preserving newest-first order)
     val groupedByDate = remember(filteredSynced) {
         filteredSynced.groupBy { it.date }.entries.toList()
     }
 
-    // Apple Wallet Transaction Detail Sheet (Double-entry DR/CR breakdown!)
+    // Apple Wallet Transaction Detail Sheet (Full Double-Entry DR/CR Breakdown)
     inspectedTx?.let { tx ->
+        val resolved = remember(tx.id, tx.postingsJson) { resolvePostings(tx) }
+        val drList = remember(resolved) { resolved.postings.filter { it.side == "DR" } }
+        val crList = remember(resolved) { resolved.postings.filter { it.side == "CR" } }
+        val drSum = remember(drList) { drList.sumOf { it.amount } }
+        val crSum = remember(crList) { crList.sumOf { it.amount } }
+        val isBalanced = resolved.postings.isNotEmpty() && abs(drSum - crSum) <= 0.05
+
         ModalBottomSheet(
             onDismissRequest = { inspectedTx = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -108,31 +183,77 @@ fun LedgerScreen(
                 tx.narration.isNotBlank() -> tx.narration
                 else -> tx.payee.ifBlank { tx.primaryName }
             }
-            val signedAmt = when (tx.direction) {
-                "expense" -> -tx.amount
+            val heroAmount = when (tx.direction) {
+                "expense" -> -abs(tx.amount)
+                "opening" -> if (drSum > 0.0) drSum else tx.amount
                 else -> tx.amount
             }
+            val directionLabel = when (tx.direction) {
+                "income" -> "收入入账"
+                "expense" -> "日常支出"
+                "oci" -> "市值重估 OCI"
+                "opening" -> "期初建账"
+                else -> "内部划转"
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = MoneyFmt.amount(signedAmt, masked = masked, signed = tx.direction in setOf("income", "expense", "oci")),
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-1.0).sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = when (tx.direction) {
-                        "income" -> palette.positive
-                        "expense" -> palette.ink
-                        else -> palette.accent
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.well)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (resolved.postings.isNotEmpty()) {
+                            "$directionLabel · 共 ${resolved.postings.size} 条分录"
+                        } else {
+                            directionLabel
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.ink2
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (tx.direction == "opening") {
+                        Text(
+                            text = "资产/借贷总发生额",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.ink3
+                        )
+                        Spacer(Modifier.height(2.dp))
                     }
-                )
+                    Text(
+                        text = MoneyFmt.amount(
+                            heroAmount,
+                            masked = masked,
+                            signed = tx.direction in setOf("income", "expense", "oci")
+                        ),
+                        style = TextStyle(
+                            fontSize = 34.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.8).sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = when (tx.direction) {
+                            "income" -> palette.positive
+                            "expense" -> palette.ink
+                            "oci" -> if (heroAmount >= 0) palette.positive else palette.negative
+                            else -> palette.accent
+                        }
+                    )
+                }
+
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(title, style = MaterialTheme.typography.titleMedium, color = palette.ink)
                     Spacer(Modifier.height(2.dp))
@@ -140,21 +261,136 @@ fun LedgerScreen(
                 }
 
                 AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
-                    Text("复式分录明细 (DR / CR)", style = MaterialTheme.typography.labelMedium, color = palette.ink2)
-                    Spacer(Modifier.height(10.dp))
-                    PostingLine("借方 DR", tx.primaryName, tx.primaryAccount, MoneyFmt.amount(tx.amount, masked), palette.accent)
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-                    Spacer(Modifier.height(10.dp))
-                    PostingLine("贷方 CR", tx.counterName, tx.counterAccount, MoneyFmt.amount(-tx.amount, masked), palette.ink2)
+                    Text(
+                        text = "复式分录明细 (借 DR / 贷 CR)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.ink2
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    if (resolved.postings.isEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "当前为旧版缓存数据，下拉刷新流水或轻点下方按钮即可拉取全部借贷分录明细。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.ink2
+                            )
+                            Button(
+                                onClick = {
+                                    inspectedTx = null
+                                    onSyncNow()
+                                },
+                                modifier = Modifier.fillMaxWidth().height(42.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("立即同步刷新分录")
+                            }
+                        }
+                    } else {
+                        PostingSideHeader(
+                            badge = "借方 DR",
+                            count = drList.size,
+                            subtotal = MoneyFmt.amount(drSum, masked),
+                            badgeColor = palette.accent,
+                            badgeBg = palette.accentSoft
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        drList.forEachIndexed { idx, p ->
+                            PostingEntryRow(
+                                name = p.name.ifBlank { p.account },
+                                account = p.account,
+                                amountText = MoneyFmt.amount(p.amount, masked),
+                                amountColor = palette.ink
+                            )
+                            if (idx != drList.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 7.dp),
+                                    thickness = 0.5.dp,
+                                    color = palette.border
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        HorizontalDivider(thickness = 0.8.dp, color = palette.border)
+                        Spacer(Modifier.height(14.dp))
+
+                        PostingSideHeader(
+                            badge = "贷方 CR",
+                            count = crList.size,
+                            subtotal = MoneyFmt.amount(crSum, masked),
+                            badgeColor = palette.ink2,
+                            badgeBg = palette.well
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        crList.forEachIndexed { idx, p ->
+                            PostingEntryRow(
+                                name = p.name.ifBlank { p.account },
+                                account = p.account,
+                                amountText = MoneyFmt.amount(p.amount, masked),
+                                amountColor = palette.ink
+                            )
+                            if (idx != crList.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 7.dp),
+                                    thickness = 0.5.dp,
+                                    color = palette.border
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                        Spacer(Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (isBalanced) palette.positive else palette.warn,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (isBalanced) "试算平衡 · 借贷相等" else "差额待核对",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isBalanced) palette.positive else palette.warn
+                                )
+                            }
+                            Text(
+                                text = "差额 ${MoneyFmt.amount(abs(drSum - crSum), masked)}",
+                                style = TextStyle(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = palette.ink3
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
-    // Pending Draft Action Sheet (prevents accidental tap-to-delete!)
+    // Pending Draft Action Sheet (includes accurate DR/CR preview)
     inspectedPending?.let { item ->
         val isRejected = item.status == EntrySyncStatus.REJECTED
+        val previewPostings = remember(item.clientId, item.type, item.amount, item.category, item.payAccount) {
+            resolvePendingPostings(item)
+        }
         ModalBottomSheet(
             onDismissRequest = { inspectedPending = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -163,6 +399,7 @@ fun LedgerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
@@ -183,11 +420,47 @@ fun LedgerScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "${item.date} · ${MoneyFmt.amount(item.amount, masked)}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                         color = palette.ink2
                     )
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                    Spacer(Modifier.height(10.dp))
+                    previewPostings.forEachIndexed { idx, p ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (p.side == "DR") "借方 DR · ${p.name}" else "贷方 CR · ${p.name}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (p.side == "DR") palette.accent else palette.ink2
+                                )
+                                Text(
+                                    text = p.account,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.ink3
+                                )
+                            }
+                            Text(
+                                text = MoneyFmt.amount(p.amount, masked),
+                                style = TextStyle(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = palette.ink
+                            )
+                        }
+                        if (idx != previewPostings.lastIndex) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
                     if (!item.errorMessage.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(item.errorMessage, style = MaterialTheme.typography.bodySmall, color = palette.negative)
                     }
                 }
@@ -276,7 +549,12 @@ fun LedgerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("待同步（${unsynced.size} 笔）", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = palette.ink2)
+                        Text(
+                            "待同步（${unsynced.size} 笔）",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.ink2
+                        )
                         TextButton(onClick = onSyncNow, enabled = !isSyncing) {
                             Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.size(4.dp))
@@ -317,8 +595,11 @@ fun LedgerScreen(
                                 }
                                 Text(
                                     text = MoneyFmt.amount(item.amount, masked),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = if (isRejected) palette.negative else palette.warn
                                 )
                             }
@@ -376,12 +657,60 @@ fun LedgerScreen(
 }
 
 @Composable
-private fun PostingLine(
-    side: String,
+private fun PostingSideHeader(
+    badge: String,
+    count: Int,
+    subtotal: String,
+    badgeColor: Color,
+    badgeBg: Color
+) {
+    val palette = LocalP10kPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(badgeBg)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeColor
+                )
+            }
+            Text(
+                text = "$count 项",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.ink3
+            )
+        }
+        Text(
+            text = "小计 $subtotal",
+            style = TextStyle(
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = badgeColor
+        )
+    }
+}
+
+@Composable
+private fun PostingEntryRow(
     name: String,
-    code: String,
-    amt: String,
-    sideColor: androidx.compose.ui.graphics.Color
+    account: String,
+    amountText: String,
+    amountColor: Color
 ) {
     val palette = LocalP10kPalette.current
     Row(
@@ -389,14 +718,32 @@ private fun PostingLine(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(side, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = sideColor)
-                Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = palette.ink)
-            }
-            Text(code, style = MaterialTheme.typography.labelSmall, color = palette.ink3)
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = account,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Text(amt, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = palette.ink)
+        Text(
+            text = amountText,
+            style = TextStyle(
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = amountColor
+        )
     }
 }
 
@@ -407,15 +754,30 @@ private fun WalletTxRow(
     onClick: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
+    val parsedPostings = remember(tx.id, tx.postingsJson) { parseServerPostings(tx.postingsJson) }
     val title = when {
         tx.payee.isNotBlank() && tx.narration.isNotBlank() -> "${tx.payee} · ${tx.narration}"
         tx.narration.isNotBlank() -> tx.narration
         else -> tx.payee.ifBlank { tx.primaryName }
     }
 
+    val subtitle = remember(tx, parsedPostings) {
+        when {
+            parsedPostings.size > 2 -> {
+                val drCount = parsedPostings.count { it.side == "DR" }
+                val crCount = parsedPostings.count { it.side == "CR" }
+                "复合分录 · 借 ${drCount} 项 / 贷 ${crCount} 项"
+            }
+            tx.direction == "opening" -> "期初建账 · 轻点查看分录明细"
+            tx.direction == "income" -> "${tx.primaryName} → ${tx.counterName}"
+            tx.direction == "oci" -> "${tx.primaryName} · 市值重估"
+            else -> "${tx.counterName} → ${tx.primaryName}"
+        }
+    }
+
     val (icon, iconTint, amtColor, signedVal) = when (tx.direction) {
-        "income" -> Quad(Icons.Rounded.ArrowDownward, palette.positive, palette.positive, tx.amount)
-        "expense" -> Quad(Icons.Rounded.ArrowUpward, palette.negative, palette.ink, -tx.amount)
+        "income" -> Quad(Icons.Rounded.ArrowDownward, palette.positive, palette.positive, abs(tx.amount))
+        "expense" -> Quad(Icons.Rounded.ArrowUpward, palette.negative, palette.ink, -abs(tx.amount))
         "oci" -> Quad(Icons.Rounded.TrendingUp, palette.indigo, if (tx.amount >= 0) palette.positive else palette.negative, tx.amount)
         "opening" -> Quad(Icons.Rounded.Flag, palette.teal, palette.ink2, tx.amount)
         else -> Quad(Icons.Rounded.SwapHoriz, palette.accent, palette.accent, tx.amount)
@@ -449,7 +811,7 @@ private fun WalletTxRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${tx.primaryName} ← ${tx.counterName}",
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 fontSize = 12.sp,
                 color = palette.ink3,
@@ -460,9 +822,11 @@ private fun WalletTxRow(
 
         Text(
             text = MoneyFmt.amount(signedVal, masked = masked, signed = tx.direction in setOf("income", "expense", "oci")),
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
+            ),
             color = amtColor
         )
     }
