@@ -550,7 +550,7 @@ fun Form10KStatementCard(
                             text = label,
                             fontSize = 12.8.sp,
                             color = palette.ink,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )

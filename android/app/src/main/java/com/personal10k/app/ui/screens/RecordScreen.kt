@@ -1,37 +1,32 @@
 package com.personal10k.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Shield
@@ -63,7 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +69,6 @@ import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleIconBadge
 import com.personal10k.app.ui.theme.AppleSegmentedBar
-import com.personal10k.app.ui.theme.CategoryVisuals
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
 import java.time.Instant
@@ -88,7 +82,6 @@ private data class TxTypeSpec(
     val code: String,
     val stdLabel: String,
     val plainLabel: String,
-    val desc: String = "",
     val icon: ImageVector = Icons.Rounded.Receipt,
     val badgeColor: Color = Color(0xFF007AFF),
     val needsCategory: Boolean = true,
@@ -103,45 +96,45 @@ private val PRIMARY_TYPES = listOf(
 )
 
 private val MORE_TYPES = listOf(
-    TxTypeSpec("debt_repay", "偿还负债", "还债", "信用卡、美团月付、分期或 e招贷还款", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
-    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", "替公司垫付差旅费，计入应收款", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
-    TxTypeSpec("reimburse_get", "应收回款", "报销回款", "收到公司报销打款，冲减应收款", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
-    TxTypeSpec("mtm_stock", "股票 OCI 重估", "股票浮盈亏", "月末按市值更新未实现浮盈或浮亏", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = false, needsPayAccount = false, allowNegative = true),
-    TxTypeSpec("mtm_ins", "保单 OCI 重估", "保单估值变动", "更新终身寿险当前退保现金价值变动", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = false, needsPayAccount = false, allowNegative = true)
+    TxTypeSpec("debt_repay", "偿还负债", "还债", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
+    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
+    TxTypeSpec("reimburse_get", "应收回款", "报销回款", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
+    TxTypeSpec("mtm_stock", "股票 OCI 重估", "股票浮盈亏", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = false, needsPayAccount = false, allowNegative = true),
+    TxTypeSpec("mtm_ins", "保单 OCI 重估", "保单估值变动", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = false, needsPayAccount = false, allowNegative = true)
 )
 
 private data class PickerAccount(
     val account: String,
     val name: String,
-    val shortLabel: String,
+    val cleanName: String,
     val row: String,
     val balance: Double? = null
 )
 
 private val FALLBACK_PAY = listOf(
     PickerAccount("Assets:Cash:WeChat", "微信零钱", "微信零钱", "A_CASH"),
-    PickerAccount("Assets:Cash:CMB:ZhaoZhaoBao", "招行朝朝宝", "朝朝宝", "A_MMF"),
-    PickerAccount("Assets:Cash:CMB", "招商银行活期", "招行活期", "A_CASH"),
-    PickerAccount("Liabilities:CreditCard:CMB", "招行信用卡", "招行信用卡", "L_CC"),
-    PickerAccount("Liabilities:ShortTerm:Meituan", "美团月付", "美团月付", "L_PAYABLE"),
-    PickerAccount("Assets:Cash:Alipay", "支付宝余额", "支付宝", "A_CASH")
+    PickerAccount("Assets:Cash:CMB:ZhaoZhaoBao", "招行朝朝宝", "招行朝朝宝", "A_MMF"),
+    PickerAccount("Assets:Cash:CMB", "招商银行活期", "招商银行活期", "A_CASH"),
+    PickerAccount("Liabilities:CreditCard:CMB", "信用卡应付账款", "招行信用卡", "L_CC"),
+    PickerAccount("Liabilities:ShortTerm:Meituan", "美团月付/账单", "美团月付", "L_PAYABLE"),
+    PickerAccount("Assets:Cash:Alipay", "支付宝余额", "支付宝余额", "A_CASH")
 )
 
 private val FALLBACK_EXPENSE = listOf(
-    PickerAccount("Expenses:Living:Food", "基础饮食与生鲜", "饮食生鲜", "X_FOOD"),
-    PickerAccount("Expenses:Living:Transport", "通勤与交通", "通勤交通", "X_TRANSPORT"),
-    PickerAccount("Expenses:Living:Housing", "租房、水电与通讯", "租房水电", "X_HOUSING"),
-    PickerAccount("Expenses:Living:Health", "医疗与消费型保险", "医疗保障", "X_HEALTH"),
-    PickerAccount("Expenses:OpEx:Growth", "学习与软件/AI订阅", "学习与AI", "X_GROWTH"),
-    PickerAccount("Expenses:OpEx:Lifestyle", "购物、社交与娱乐", "购物社交", "X_LIFESTYLE"),
-    PickerAccount("Expenses:OpEx:Travel", "旅行与度假", "旅行度假", "X_TRAVEL")
+    PickerAccount("Expenses:Living:Food", "基础饮食与生鲜", "基础饮食与生鲜", "X_FOOD"),
+    PickerAccount("Expenses:Living:Transport", "通勤与交通", "通勤与交通", "X_TRANSPORT"),
+    PickerAccount("Expenses:Living:Housing", "租房、水电与通讯", "租房、水电与通讯", "X_HOUSING"),
+    PickerAccount("Expenses:Living:Health", "医疗与消费型保险", "医疗与消费型保险", "X_HEALTH"),
+    PickerAccount("Expenses:OpEx:Growth", "学习与软件/AI订阅", "学习与软件/AI订阅", "X_GROWTH"),
+    PickerAccount("Expenses:OpEx:Lifestyle", "购物、社交与娱乐", "购物、社交与娱乐", "X_LIFESTYLE"),
+    PickerAccount("Expenses:OpEx:Travel", "旅行与度假", "旅行与度假", "X_TRAVEL")
 )
 
 private val FALLBACK_INCOME = listOf(
-    PickerAccount("Income:Salary", "工资薪金", "工资", "R_SALARY"),
-    PickerAccount("Income:Bonus", "年终奖与绩效", "年终奖", "R_BONUS"),
-    PickerAccount("Income:Investment:Dividend", "利息与股息收入", "利息股息", "R_DIVIDEND"),
-    PickerAccount("Income:Side", "副业与其他收入", "副业其他", "R_SIDE")
+    PickerAccount("Income:Salary", "工资薪金", "工资薪金", "R_SALARY"),
+    PickerAccount("Income:Bonus", "年终奖与绩效", "年终奖与绩效", "R_BONUS"),
+    PickerAccount("Income:Investment:Dividend", "利息与股息收入", "利息与股息收入", "R_DIVIDEND"),
+    PickerAccount("Income:Side", "副业与其他收入", "副业与其他收入", "R_SIDE")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -181,7 +174,7 @@ fun RecordScreen(
             "expense", "reimburse_pay" -> accounts.filter { it.row in setOf("A_CASH", "A_MMF", "L_CC", "L_PAYABLE") }
             "income", "reimburse_get", "debt_repay", "transfer" -> accounts.filter { it.row in setOf("A_CASH", "A_MMF", "A_SHORT_INV", "A_EQUITY") }
             else -> emptyList()
-        }.map { PickerAccount(it.account, it.name, shortName(it.name), it.row, it.balance) }
+        }.map { PickerAccount(it.account, it.name, cleanDisplayName(it.name), it.row, it.balance) }
         fromDb.ifEmpty { FALLBACK_PAY }
     }
 
@@ -192,14 +185,14 @@ fun RecordScreen(
             "debt_repay" -> accounts.filter { it.root == "Liabilities" }
             "transfer" -> accounts.filter { it.root == "Assets" && it.row != "A_ACCUM_DEP" }
             else -> emptyList()
-        }.map { PickerAccount(it.account, it.name, shortName(it.name), it.row, it.balance) }
+        }.map { PickerAccount(it.account, it.name, cleanDisplayName(it.name), it.row, it.balance) }
 
         fromDb.ifEmpty {
             when (selectedType.code) {
                 "income" -> FALLBACK_INCOME
                 "debt_repay" -> listOf(
-                    PickerAccount("Liabilities:CreditCard:CMB", "信用卡应付账款", "招行信用卡", "L_CC"),
-                    PickerAccount("Liabilities:ShortTerm:Meituan", "美团月付", "美团月付", "L_PAYABLE"),
+                    PickerAccount("Liabilities:CreditCard:CMB", "信用卡应付账款", "信用卡应付账款", "L_CC"),
+                    PickerAccount("Liabilities:ShortTerm:Meituan", "美团月付/账单", "美团月付/账单", "L_PAYABLE"),
                     PickerAccount("Liabilities:ShortTerm:CMBInstallment", "招行分期", "招行分期", "L_PAYABLE"),
                     PickerAccount("Liabilities:ShortTerm:EZhaoDai", "e招贷", "e招贷", "L_SHORT_DEBT")
                 )
@@ -245,7 +238,19 @@ fun RecordScreen(
         "MORE" to if (segKey == "MORE") (if (plainTerm) selectedType.plainLabel else selectedType.stdLabel) else "更多"
     )
 
-    // --- Modal Bottom Sheets (zero keyboard collision!) ---
+    val catRoleLabel = when (selectedType.code) {
+        "income" -> "收入"
+        "transfer" -> "转入"
+        "debt_repay" -> "负债"
+        else -> "分类"
+    }
+    val payRoleLabel = when (selectedType.code) {
+        "income", "reimburse_get" -> "收款"
+        "transfer", "debt_repay" -> "转出"
+        else -> "账户"
+    }
+
+    // --- Modal Bottom Sheets (Full-width iOS Grouped Lists, Zero Truncation) ---
     if (showMoreTypesSheet) {
         ModalBottomSheet(
             onDismissRequest = { showMoreTypesSheet = false },
@@ -280,7 +285,7 @@ fun RecordScreen(
                             Text(
                                 text = if (plainTerm) spec.plainLabel else spec.stdLabel,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 color = palette.ink,
                                 modifier = Modifier.weight(1f)
                             )
@@ -304,6 +309,7 @@ fun RecordScreen(
             "debt_repay" -> "选择还款负债"
             else -> if (plainTerm) "选择消费分类" else "选择费用科目"
         }
+        val showBalances = selectedType.code in setOf("transfer", "debt_repay")
         ModalBottomSheet(
             onDismissRequest = { showCategorySheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -318,48 +324,62 @@ fun RecordScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(sheetTitle, style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth().height(280.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp)
-                ) {
-                    items(categoryOptions, key = { it.account }) { opt ->
-                        val active = opt.account == selectedCat
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (active) palette.accentSoft else palette.surface)
-                                .border(
-                                    width = if (active) 1.5.dp else 0.dp,
-                                    color = if (active) palette.accent else Color.Transparent,
-                                    shape = RoundedCornerShape(16.dp)
+                AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 440.dp)
+                    ) {
+                        itemsIndexed(categoryOptions, key = { _, it -> it.account }) { idx, opt ->
+                            val active = opt.account == selectedCat
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (active) palette.accentSoft.copy(alpha = 0.55f) else Color.Transparent)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedCat = opt.account
+                                        showCategorySheet = false
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AccountBadge(
+                                    account = opt.account,
+                                    name = opt.name,
+                                    row = opt.row,
+                                    size = 34.dp,
+                                    cornerRadius = 9.dp
                                 )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    selectedCat = opt.account
-                                    showCategorySheet = false
+                                Text(
+                                    text = opt.cleanName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) palette.accent else palette.ink,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (showBalances) {
+                                    opt.balance?.let { bal ->
+                                        Text(
+                                            text = MoneyFmt.amount(bal, masked),
+                                            style = TextStyle(
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = palette.ink2
+                                        )
+                                    }
                                 }
-                                .padding(vertical = 14.dp, horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AccountBadge(
-                                account = opt.account,
-                                name = opt.name,
-                                row = opt.row,
-                                size = 40.dp,
-                                cornerRadius = 11.dp
-                            )
-                            Text(
-                                text = opt.shortLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (active) palette.accent else palette.ink,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                if (active) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            if (idx != categoryOptions.lastIndex) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 62.dp), thickness = 0.5.dp, color = palette.border)
+                            }
                         }
                     }
                 }
@@ -388,18 +408,23 @@ fun RecordScreen(
             ) {
                 Text(sheetTitle, style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
                 AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
-                    LazyColumn(modifier = Modifier.fillMaxWidth().height(300.dp)) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 440.dp)
+                    ) {
                         itemsIndexed(payOptions, key = { _, it -> it.account }) { idx, opt ->
                             val active = opt.account == selectedPay
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(if (active) palette.accentSoft.copy(alpha = 0.55f) else Color.Transparent)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         selectedPay = opt.account
                                         showAccountSheet = false
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -411,17 +436,17 @@ fun RecordScreen(
                                     cornerRadius = 9.dp
                                 )
                                 Text(
-                                    text = opt.name,
+                                    text = opt.cleanName,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) palette.accent else palette.ink,
                                     modifier = Modifier.weight(1f)
                                 )
                                 opt.balance?.let { bal ->
                                     Text(
                                         text = MoneyFmt.amount(bal, masked),
-                                        style = androidx.compose.ui.text.TextStyle(
+                                        style = TextStyle(
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.Medium,
                                             fontFeatureSettings = "tnum"
@@ -434,7 +459,7 @@ fun RecordScreen(
                                 }
                             }
                             if (idx != payOptions.lastIndex) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 60.dp), thickness = 0.5.dp, color = palette.border)
+                                HorizontalDivider(modifier = Modifier.padding(start = 62.dp), thickness = 0.5.dp, color = palette.border)
                             }
                         }
                     }
@@ -510,7 +535,7 @@ fun RecordScreen(
         }
     }
 
-    // --- Main Apple Cash-Style Layout (Zero Scroll Clutter, Zero Keyboard Clash!) ---
+    // --- Main Apple Cash-Style Layout (Full-Width Readable Rows + Tactile Keypad) ---
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -518,7 +543,7 @@ fun RecordScreen(
             .padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
 
         // 1. Clean 4-Segment iOS Control
         AppleSegmentedBar(
@@ -535,7 +560,7 @@ fun RecordScreen(
             }
         )
 
-        // 2. Breathable Center Amount Stage (Apple Cash Aesthetic)
+        // 2. Breathable Center Amount Stage
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -549,7 +574,7 @@ fun RecordScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.ink2
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
             }
 
             val displayFontSize = when {
@@ -559,7 +584,7 @@ fun RecordScreen(
             }
             Text(
                 text = if (expr.isBlank()) "¥0.00" else "¥$expr",
-                style = androidx.compose.ui.text.TextStyle(
+                style = TextStyle(
                     fontSize = displayFontSize,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-1.4).sp,
@@ -575,72 +600,112 @@ fun RecordScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "= ¥${String.format(Locale.US, "%.2f", v)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace,
+                        style = TextStyle(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = palette.ink2
                     )
                 }
             }
+        }
 
-            Spacer(Modifier.height(22.dp))
-
-            // Primary Tappable Selector Pills (Category + Account -> Open Native Bottom Sheets)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-            ) {
-                if (selectedType.needsCategory) {
-                    SelectorPill(
-                        account = activeCatObj.account,
-                        name = activeCatObj.name,
-                        row = activeCatObj.row,
-                        label = activeCatObj.shortLabel,
-                        onClick = { showCategorySheet = true },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (selectedType.needsPayAccount) {
-                    SelectorPill(
-                        account = activePayObj.account,
-                        name = activePayObj.name,
-                        row = activePayObj.row,
-                        label = activePayObj.shortLabel,
-                        onClick = { showAccountSheet = true },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+        // 3. Full-Width Apple Grouped Form Card (100% readable full names, zero truncation!)
+        AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+            if (selectedType.needsCategory) {
+                RecordFormRow(
+                    role = catRoleLabel,
+                    account = activeCatObj.account,
+                    name = activeCatObj.name,
+                    row = activeCatObj.row,
+                    displayValue = activeCatObj.cleanName,
+                    onClick = { showCategorySheet = true }
+                )
+                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+            }
+            if (selectedType.needsPayAccount) {
+                RecordFormRow(
+                    role = payRoleLabel,
+                    account = activePayObj.account,
+                    name = activePayObj.name,
+                    row = activePayObj.row,
+                    displayValue = activePayObj.cleanName,
+                    onClick = { showAccountSheet = true }
+                )
+                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            // Secondary Metadata Row (Date + Payee/Memo Sheet Trigger)
+            // Compact inline Date + Note row
+            val today = LocalDate.now()
+            val dateLabel = when (date) {
+                today -> "今天 · ${date.monthValue}/${date.dayOfMonth}"
+                today.minusDays(1) -> "昨天 · ${date.monthValue}/${date.dayOfMonth}"
+                else -> date.toString()
+            }
+            val notePreview = listOf(payee.trim(), memo.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val today = LocalDate.now()
-                val dateLabel = when (date) {
-                    today -> "今天 · ${date.monthValue}/${date.dayOfMonth}"
-                    today.minusDays(1) -> "昨天 · ${date.monthValue}/${date.dayOfMonth}"
-                    else -> date.toString()
+                Row(
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .fillMaxSize()
+                        .clickable { showDatePicker = true }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarToday,
+                        contentDescription = null,
+                        tint = if (date != today) palette.accent else palette.ink2,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = dateLabel,
+                        style = TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                        color = if (date != today) palette.accent else palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                MiniMetaChip(
-                    icon = Icons.Rounded.CalendarToday,
-                    text = dateLabel,
-                    highlighted = date != today,
-                    onClick = { showDatePicker = true }
-                )
-                val notePreview = listOf(payee.trim(), memo.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
-                MiniMetaChip(
-                    icon = Icons.Rounded.Edit,
-                    text = notePreview.ifEmpty { "添加商户 / 备注" },
-                    highlighted = notePreview.isNotEmpty(),
-                    onClick = { showMemoSheet = true }
-                )
+
+                Box(modifier = Modifier.width(0.5.dp).height(20.dp).background(palette.border))
+
+                Row(
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .fillMaxSize()
+                        .clickable { showMemoSheet = true }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = null,
+                        tint = if (notePreview.isNotEmpty()) palette.accent else palette.ink2,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = notePreview.ifEmpty { "商户 / 备注" },
+                        fontSize = 13.5.sp,
+                        fontWeight = if (notePreview.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
+                        color = if (notePreview.isNotEmpty()) palette.ink else palette.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
-        // 3. Tactile Haptic Apple Numeric Keypad
+        Spacer(Modifier.height(12.dp))
+
+        // 4. Tactile Haptic Apple Numeric Keypad
         AppleHapticKeypad(
             allowNegativePrefix = selectedType.allowNegative,
             canSubmit = canSubmit,
@@ -658,9 +723,9 @@ fun RecordScreen(
                     selectedType.code,
                     payee,
                     memo,
-                    (normalized * 100.0).roundToLong() / 100.0,
-                    selectedCat,
-                    selectedPay
+                    normalized,
+                    if (selectedType.needsCategory) selectedCat else "",
+                    if (selectedType.needsPayAccount) selectedPay else ""
                 ) {
                     expr = ""
                     payee = ""
@@ -668,85 +733,57 @@ fun RecordScreen(
                 }
             }
         )
+
         Spacer(Modifier.height(10.dp))
     }
 }
 
 @Composable
-private fun SelectorPill(
+private fun RecordFormRow(
+    role: String,
     account: String,
     name: String,
     row: String,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalP10kPalette.current
-    val shape = RoundedCornerShape(16.dp)
-    Row(
-        modifier = modifier
-            .then(
-                if (!palette.isDark) Modifier.shadow(2.dp, shape, spotColor = Color.Black.copy(alpha = 0.06f))
-                else Modifier
-            )
-            .clip(shape)
-            .background(palette.surface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        AccountBadge(
-            account = account,
-            name = name,
-            row = row,
-            size = 28.dp,
-            cornerRadius = 8.dp
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
-    }
-}
-
-@Composable
-private fun MiniMetaChip(
-    icon: ImageVector,
-    text: String,
-    highlighted: Boolean,
+    displayValue: String,
     onClick: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (highlighted) palette.accentSoft else palette.surface)
+            .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = if (highlighted) palette.accent else palette.ink3,
-            modifier = Modifier.size(13.dp)
+        AccountBadge(
+            account = account,
+            name = name,
+            row = row,
+            size = 32.dp,
+            cornerRadius = 9.dp
         )
         Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            fontSize = 12.sp,
-            color = if (highlighted) palette.accent else palette.ink2,
+            text = role,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.ink2
+        )
+        Text(
+            text = displayValue,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.ink,
+            textAlign = TextAlign.End,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = palette.ink3,
+            modifier = Modifier.size(19.dp)
         )
     }
 }
@@ -778,7 +815,7 @@ private fun AppleHapticKeypad(
                 row.forEach { key ->
                     val isOk = key == "OK"
                     val isOp = key in setOf("DEL", "+", "-", "C", "+/-")
-                    val shape = RoundedCornerShape(16.dp)
+                    val shape = RoundedCornerShape(15.dp)
                     val bg = when {
                         isOk && canSubmit -> palette.accent
                         isOk -> if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFDCDCE0)
@@ -794,7 +831,7 @@ private fun AppleHapticKeypad(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(54.dp)
+                            .height(50.dp)
                             .then(
                                 if (!palette.isDark && (!isOp || (isOk && canSubmit))) {
                                     Modifier.shadow(1.5.dp, shape, spotColor = Color.Black.copy(alpha = 0.08f))
@@ -822,10 +859,12 @@ private fun AppleHapticKeypad(
                             }
                             else -> Text(
                                 text = key,
-                                color = fg,
-                                fontSize = if (isOp) 17.sp else 21.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = FontFamily.Monospace
+                                style = TextStyle(
+                                    fontSize = if (isOp) 17.sp else 21.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = fg
                             )
                         }
                     }
@@ -835,7 +874,7 @@ private fun AppleHapticKeypad(
     }
 }
 
-private fun shortName(raw: String): String {
+private fun cleanDisplayName(raw: String): String {
     return raw.substringBefore("（").substringBefore("(").trim().ifEmpty { raw }
 }
 
@@ -884,5 +923,6 @@ private fun evalSimpleExpr(raw: String): Double? {
             }
         }
     }
-    return if (hasNumber) sum else null
+    if (!hasNumber) return null
+    return (sum * 100.0).roundToLong() / 100.0
 }
