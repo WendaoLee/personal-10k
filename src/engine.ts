@@ -973,6 +973,35 @@ export interface MobileSyncEntry extends StructuredTxInput {
   clientId: string;
 }
 
+export interface MobileStatementRow {
+  labelStd: string;
+  labelPlain: string;
+  value: number | null;
+  kind: "group" | "item" | "subtotal" | "total" | "pct";
+}
+
+export interface MobileDiagramDto {
+  periodLabel: string;
+  bsDate: string;
+  begEquity: number;
+  ociMtm: number;
+  opRev: number;
+  finRev: number;
+  totalOutflow: number;
+  netIncome: number;
+  compIncome: number;
+  begCash: number;
+  endCash: number;
+  nonCashDelta: number;
+  endEquity: number;
+  totalAssets: number;
+  totalLiab: number;
+  cfo: number;
+  cfi: number;
+  cff: number;
+  fcf: number;
+}
+
 export interface MobileSnapshot {
   book: BookKey;
   serverTime: string;
@@ -982,6 +1011,14 @@ export interface MobileSnapshot {
   txCount: number;
   valid: boolean;
   maxDiff: number;
+  diagram: MobileDiagramDto;
+  statements: {
+    IS: MobileStatementRow[];
+    CI: MobileStatementRow[];
+    BS: MobileStatementRow[];
+    NW: MobileStatementRow[];
+    CF: MobileStatementRow[];
+  };
   kpis: {
     totalAssets: number;
     currAssets: number;
@@ -1115,6 +1152,129 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
   const debtRatio = bs.TOTAL_ASSETS > 0 ? Math.round((bs.TOTAL_LIAB / bs.TOTAL_ASSETS) * 10000) / 10000 : 0;
   const currentRatio = bs.CURR_LIAB > 0 ? r2(bs.CURR_ASSETS / bs.CURR_LIAB) : null;
 
+  const inc = latestFlow?.inc;
+  const cf = latestFlow?.cf;
+  const b0 = latestFlow?.b0 ?? bs;
+  const b1 = latestFlow?.b1 ?? bs;
+  const feat = report.features;
+
+  const diagram: MobileDiagramDto = {
+    periodLabel: latestFlow?.title ?? `FY${bs.asOfDate.slice(0, 4)}`,
+    bsDate: bs.asOfDate,
+    begEquity: b0.TOTAL_EQUITY,
+    ociMtm: inc?.OCI_MTM ?? 0,
+    opRev: inc?.totalOpRev ?? 0,
+    finRev: inc?.finRev ?? 0,
+    totalOutflow: inc?.totalOutflow ?? 0,
+    netIncome: inc?.netIncome ?? 0,
+    compIncome: inc?.compIncome ?? 0,
+    begCash: cf?.begCash ?? bs.CASH_TOTAL,
+    endCash: b1.CASH_TOTAL,
+    nonCashDelta: r2((cf?.cfi ?? 0) + (cf?.cff ?? 0)),
+    endEquity: b1.TOTAL_EQUITY,
+    totalAssets: b1.TOTAL_ASSETS,
+    totalLiab: b1.TOTAL_LIAB,
+    cfo: cf?.cfo ?? 0,
+    cfi: cf?.cfi ?? 0,
+    cff: cf?.cff ?? 0,
+    fcf: cf?.fcf ?? 0
+  };
+
+  const rowG = (std: string, plain: string): MobileStatementRow => ({ labelStd: std, labelPlain: plain, value: null, kind: "group" });
+  const rowI = (std: string, plain: string, value: number): MobileStatementRow => ({ labelStd: std, labelPlain: plain, value, kind: "item" });
+  const rowS = (std: string, plain: string, value: number): MobileStatementRow => ({ labelStd: std, labelPlain: plain, value, kind: "subtotal" });
+  const rowT = (std: string, plain: string, value: number): MobileStatementRow => ({ labelStd: std, labelPlain: plain, value, kind: "total" });
+  const rowP = (std: string, plain: string, value: number | null): MobileStatementRow => ({ labelStd: std, labelPlain: plain, value, kind: "pct" });
+
+  const statements = {
+    IS: [
+      rowG("营业收入", "工作收入"),
+      rowI("主营薪酬收入", "工资", inc?.R_SALARY ?? 0),
+      rowI("绩效及奖金收入", "年终奖与绩效", inc?.R_BONUS ?? 0),
+      rowI("其他业务收入", "副业与其他收入", inc?.R_SIDE ?? 0),
+      rowS("营业收入合计", "工作收入合计", inc?.totalOpRev ?? 0),
+      rowG("营业成本", "刚性生活费"),
+      rowI("居住及公用事业成本", "房租水电与话费", inc?.X_HOUSING ?? 0),
+      rowI("基础补给成本", "吃饭买菜与外卖", inc?.X_FOOD ?? 0),
+      rowI("通勤及物流成本", "交通与通勤", inc?.X_TRANSPORT ?? 0),
+      rowI("健康及保障成本", "医疗与消费险", inc?.X_HEALTH ?? 0),
+      rowS("毛利润", "扣完刚需还剩", inc?.grossMargin ?? 0),
+      rowG("营业费用", "弹性与成长消费"),
+      rowI("研发费用", "学习与 AI/软件订阅", inc?.X_GROWTH ?? 0),
+      rowI("一般及管理费用", "购物社交与娱乐", inc?.X_LIFESTYLE ?? 0),
+      rowI("差旅费用", "旅行与度假", inc?.X_TRAVEL ?? 0),
+      ...(feat.hasFixed ? [rowI("折旧与摊销", "设备折旧", inc?.X_DEP ?? 0)] : []),
+      rowS("营业利润", "日常收支结余", inc?.operatingInc ?? 0),
+      rowG("其他收支与税费", "理财收益与税息"),
+      rowI("利息及股息收入", "理财利息与分红", inc?.R_DIVIDEND ?? 0),
+      rowI("投资处置净收益", "卖出落袋盈亏", inc?.R_REALIZED ?? 0),
+      rowI("利息费用", "贷款与分期利息", -(inc?.X_INTEREST ?? 0)),
+      rowI("所得税费用", "个税与补税", -(inc?.X_TAX ?? 0)),
+      rowT("净利润", "本期净攒下", inc?.netIncome ?? 0),
+      rowP("净利率 / 储蓄率", "攒钱比例", inc?.savingsRate ?? null)
+    ],
+    CI: [
+      rowG("综合收益构成", "总变富拆解"),
+      rowI("净利润", "纯储蓄结余", inc?.netIncome ?? 0),
+      rowI("其他综合收益 (OCI)", "股票/保单未卖出浮盈亏", inc?.OCI_MTM ?? 0),
+      rowT("综合收益总额", "本期总变富", inc?.compIncome ?? 0)
+    ],
+    BS: [
+      rowG("流动资产", "随时可动用的钱"),
+      rowI("银行存款及活期现金", "活期银行卡与零钱", bs.A_CASH),
+      rowI("现金等价物", "朝朝宝/逆回购/货基", bs.A_MMF),
+      rowS("现金及现金等价物合计", "手头活钱合计", bs.CASH_TOTAL),
+      ...(feat.hasShortInv ? [rowI("短期有价证券", "短债与短期理财", bs.A_SHORT_INV)] : []),
+      rowI("应收账款及其他应收款", "租房押金与待报销", bs.A_RECV),
+      rowS("流动资产合计", "流动资产合计", bs.CURR_ASSETS),
+      rowG("非流动资产", "中长期资产"),
+      rowI("长期有价证券", "股票与指数基金", bs.EQUITY_INV_FMV),
+      ...(feat.hasInsurance ? [rowI("长期保单现金价值", "终身寿险现金价值", bs.A_INSURANCE)] : []),
+      rowI("长期养老及受限基金", "公积金/医保/社保", bs.A_RETIRE),
+      ...(feat.hasFixed ? [rowI("固定资产净值", "大额设备净值", bs.FIXED_NET)] : []),
+      rowS("非流动资产合计", "中长期资产合计", bs.NONCURR_ASSETS),
+      rowT("资产总计", "总家底", bs.TOTAL_ASSETS),
+      rowG("流动负债", "一年内要还的欠款"),
+      rowI("信用卡应付账款", "信用卡待还", bs.L_CC),
+      rowI("应付账款及消费分期", "月付及账单分期", bs.L_PAYABLE),
+      ...(feat.hasShortDebt ? [rowI("短期借款", "e招贷等短期借款", bs.L_SHORT_DEBT)] : []),
+      ...(feat.hasMortgage ? [rowI("一年内到期长期借款", "一年内还贷本金", bs.L_MORT_CURR)] : []),
+      rowS("流动负债合计", "短期欠款合计", bs.CURR_LIAB),
+      ...(feat.hasMortgage ? [rowI("长期借款", "一年后到期贷款", bs.L_MORT_NONCURR)] : []),
+      rowS("负债合计", "总欠款", bs.TOTAL_LIAB),
+      rowT("股东权益总计", "当前净身家", bs.TOTAL_EQUITY)
+    ],
+    NW: [
+      rowG("股东权益变动", "净身家变化来源"),
+      rowI("期初股东权益", "期初净身家", b0.TOTAL_EQUITY),
+      rowI("加：本期净利润", "加：日常攒下", inc?.netIncome ?? 0),
+      rowI("加：其他综合收益 (OCI)", "加：未卖出浮盈亏", inc?.OCI_MTM ?? 0),
+      rowT("期末股东权益", "期末净身家", b1.TOTAL_EQUITY),
+      rowG("期末权益结构", "净身家构成"),
+      rowI("实收资本（期初冻结）", "建账初始底子", b1.E_OPENING),
+      rowI("未分配利润", "建账后累计攒下", b1.E_RETAINED),
+      rowI("累计其他综合收益", "累计未卖出浮盈", b1.E_OCI_UNREAL)
+    ],
+    CF: [
+      rowG("经营活动现金流", "日常赚钱与花钱"),
+      rowI("净利润", "本期净攒下", cf?.netIncome ?? 0),
+      rowI("营运资本变动（应收/信用）", "报销/信用卡时间差", r2((cf?.negRecv ?? 0) + (cf?.dCC ?? 0) + (cf?.dPay ?? 0))),
+      rowS("经营活动现金流量净额 (CFO)", "日常现金净流入", cf?.cfo ?? 0),
+      rowG("投资活动现金流", "买资产与理财"),
+      rowI("权益证券净投资", "买卖股票/基金", r2((cf?.negEqBuy ?? 0) + (cf?.eqSellProceeds ?? 0))),
+      ...(feat.hasInsurance ? [rowI("保单现金流净额", "缴费/退保现金流", cf?.negInsurance ?? 0)] : []),
+      rowI("养老受限及其他投资", "公积金/理财变动", r2((cf?.negShortInv ?? 0) + (cf?.negRetire ?? 0) + (cf?.negFixed ?? 0))),
+      rowS("投资活动现金流量净额 (CFI)", "投资现金净额", cf?.cfi ?? 0),
+      rowG("筹资活动现金流", "借钱与还贷"),
+      rowS("筹资活动现金流量净额 (CFF)", "借还款现金净额", cf?.cff ?? 0),
+      rowG("现金余额勾稽", "手头活钱核对"),
+      rowI("期初现金及等价物", "期初手头活钱", cf?.begCash ?? bs.CASH_TOTAL),
+      rowI("本期现金净增加额", "本期活钱增减", cf?.netChange ?? 0),
+      rowT("期末现金及等价物", "期末手头活钱", cf?.endCashBS ?? bs.CASH_TOTAL),
+      rowS("自由现金流 (FCF = CFO - CapEx)", "可自由支配现金流", cf?.fcf ?? 0)
+    ]
+  };
+
   return {
     book,
     serverTime: new Date().toISOString(),
@@ -1124,6 +1284,8 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
     txCount: report.txCount,
     valid: report.validation.valid,
     maxDiff: report.maxDiff,
+    diagram,
+    statements,
     kpis: {
       totalAssets: bs.TOTAL_ASSETS,
       currAssets: bs.CURR_ASSETS,
@@ -1149,7 +1311,7 @@ export async function buildMobileSnapshot(book: BookKey = "real"): Promise<Mobil
       ytdExpense: latestFlow?.inc.totalOutflow ?? 0,
       ytdNetIncome: latestFlow?.inc.netIncome ?? 0,
       ytdOci: latestFlow?.inc.OCI_MTM ?? 0,
-      ytdFcf: latestFlow?.cf.FCF ?? 0
+      ytdFcf: latestFlow?.cf.fcf ?? 0
     },
     accounts,
     recentTxs

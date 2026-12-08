@@ -50,7 +50,7 @@ import { generateQrSvg } from "./qr";
 const HOST = (process.env.HOST || "127.0.0.1").trim();
 const PORT = Number(process.env.PORT || 4318);
 const PUBLIC_DIR = path.join(PROJECT_ROOT, "public");
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.3.0";
 
 if (process.env.P10K_REQUIRE_AUTH === "1" && !isAuthEnabled()) {
   console.error("[FATAL] P10K_REQUIRE_AUTH=1 is set, but P10K_PASSWORD is empty. Refusing to start unprotected.");

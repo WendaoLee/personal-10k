@@ -4,8 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,12 +19,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
@@ -49,7 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -125,13 +128,21 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val plainTerm by vm.plainTerm.collectAsState()
     val masked by vm.masked.collectAsState()
 
+    // Default to Tab 0 (财报 · String Diagram) so the 5-node String Diagram is immediately front and center
     var currentTab by remember { mutableIntStateOf(0) }
     val tabs = listOf(
+        NavTab(if (plainTerm) "家底" else "财报", Icons.Rounded.AccountTree),
         NavTab("记一笔", Icons.Rounded.EditNote),
         NavTab("流水", Icons.Rounded.ReceiptLong),
-        NavTab(if (plainTerm) "家底" else "简报", Icons.Rounded.AccountBalanceWallet),
-        NavTab("同步", Icons.Rounded.Sync)
+        NavTab("设置", Icons.Rounded.Settings)
     )
+
+    val topTitle = when (currentTab) {
+        0 -> if (plainTerm) "我的家底" else "个人财报"
+        1 -> "记一笔"
+        2 -> "账本流水"
+        else -> "设置"
+    }
 
     Scaffold(
         containerColor = palette.canvas,
@@ -140,7 +151,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.surface)
+                    .background(palette.canvas)
                     .statusBarsPadding()
             ) {
                 Row(
@@ -152,11 +163,19 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.brand_avatar),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                        )
                         Text(
-                            text = if (plainTerm) "我的账本" else "个人财报",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = topTitle,
+                            style = MaterialTheme.typography.titleLarge,
                             color = palette.ink
                         )
                         val dotColor = when {
@@ -174,7 +193,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(palette.well)
+                                .background(palette.surface)
                                 .clickable { vm.syncNow(silent = false) }
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -196,11 +215,10 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (plainTerm) palette.accentSoft else palette.well)
-                                .border(1.dp, if (plainTerm) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(if (plainTerm) palette.accentSoft else palette.surface)
                                 .clickable { vm.togglePlainTerm() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = if (plainTerm) "白话" else "标准",
@@ -214,27 +232,26 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                                 imageVector = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 contentDescription = "隐藏或显示金额",
                                 tint = if (masked) palette.accent else palette.ink2,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(onClick = vm::cycleTheme, modifier = Modifier.size(34.dp)) {
                             Icon(
                                 imageVector = if (themeMode == ThemeMode.DARK) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                contentDescription = "切换主题",
+                                contentDescription = "切换外观",
                                 tint = palette.ink2,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
                 }
-                HorizontalDivider(color = palette.border)
             }
         },
         bottomBar = {
             Column {
-                HorizontalDivider(color = palette.border)
+                HorizontalDivider(thickness = 0.5.dp, color = palette.border)
                 NavigationBar(
-                    containerColor = palette.surface,
+                    containerColor = palette.surface.copy(alpha = 0.96f),
                     tonalElevation = 0.dp
                 ) {
                     tabs.forEachIndexed { idx, item ->
@@ -246,7 +263,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = palette.accent,
                                 selectedTextColor = palette.accent,
-                                indicatorColor = palette.accentSoft,
+                                indicatorColor = Color.Transparent,
                                 unselectedIconColor = palette.ink3,
                                 unselectedTextColor = palette.ink3
                             )
@@ -262,14 +279,22 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 .padding(innerPadding)
         ) {
             when (currentTab) {
-                0 -> RecordScreen(
+                0 -> BriefScreen(
+                    snapshot = snapshot,
+                    accounts = accounts,
+                    plainTerm = plainTerm,
+                    masked = masked,
+                    isSyncing = isSyncing,
+                    onSyncNow = { vm.syncNow(silent = false) }
+                )
+                1 -> RecordScreen(
                     accounts = accounts,
                     plainTerm = plainTerm,
                     onSave = { date, type, payee, memo, amount, cat, pay, onSaved ->
                         vm.recordEntry(date, type, payee, memo, amount, cat, pay, onSaved)
                     }
                 )
-                1 -> LedgerScreen(
+                2 -> LedgerScreen(
                     unsynced = unsynced,
                     syncedTxs = syncedTxs,
                     masked = masked,
@@ -277,14 +302,6 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     onSyncNow = { vm.syncNow(silent = false) },
                     onDeleteUnsynced = vm::deleteUnsynced,
                     onRetryRejected = vm::retryRejected
-                )
-                2 -> BriefScreen(
-                    snapshot = snapshot,
-                    accounts = accounts,
-                    plainTerm = plainTerm,
-                    masked = masked,
-                    isSyncing = isSyncing,
-                    onSyncNow = { vm.syncNow(silent = false) }
                 )
                 3 -> SettingsScreen(
                     credentials = credentials,

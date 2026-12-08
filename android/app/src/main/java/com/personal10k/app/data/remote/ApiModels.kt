@@ -63,6 +63,46 @@ data class RejectedEntryDto(
 )
 
 @Serializable
+data class MobileStatementRowDto(
+    val labelStd: String = "",
+    val labelPlain: String = "",
+    val value: Double? = null,
+    val kind: String = "item"
+)
+
+@Serializable
+data class MobileDiagramDto(
+    val periodLabel: String = "FY2026",
+    val bsDate: String = "",
+    val begEquity: Double = 0.0,
+    val ociMtm: Double = 0.0,
+    val opRev: Double = 0.0,
+    val finRev: Double = 0.0,
+    val totalOutflow: Double = 0.0,
+    val netIncome: Double = 0.0,
+    val compIncome: Double = 0.0,
+    val begCash: Double = 0.0,
+    val endCash: Double = 0.0,
+    val nonCashDelta: Double = 0.0,
+    val endEquity: Double = 0.0,
+    val totalAssets: Double = 0.0,
+    val totalLiab: Double = 0.0,
+    val cfo: Double = 0.0,
+    val cfi: Double = 0.0,
+    val cff: Double = 0.0,
+    val fcf: Double = 0.0
+)
+
+@Serializable
+data class MobileStatementsDto(
+    val IS: List<MobileStatementRowDto> = emptyList(),
+    val CI: List<MobileStatementRowDto> = emptyList(),
+    val BS: List<MobileStatementRowDto> = emptyList(),
+    val NW: List<MobileStatementRowDto> = emptyList(),
+    val CF: List<MobileStatementRowDto> = emptyList()
+)
+
+@Serializable
 data class MobileKpisDto(
     val totalAssets: Double = 0.0,
     val currAssets: Double = 0.0,
@@ -125,6 +165,8 @@ data class MobileSnapshotDto(
     val txCount: Int = 0,
     val valid: Boolean = true,
     val maxDiff: Double = 0.0,
+    val diagram: MobileDiagramDto = MobileDiagramDto(),
+    val statements: MobileStatementsDto = MobileStatementsDto(),
     val kpis: MobileKpisDto = MobileKpisDto(),
     val accounts: List<MobileAccountDto> = emptyList(),
     val recentTxs: List<MobileTxDto> = emptyList()

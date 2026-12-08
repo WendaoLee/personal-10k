@@ -1,7 +1,6 @@
 package com.personal10k.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,17 +13,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,13 +40,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.personal10k.app.data.local.EntrySyncStatus
 import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
+import com.personal10k.app.ui.theme.AppleCard
+import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
 
@@ -75,71 +85,82 @@ fun LedgerScreen(
             .fillMaxSize()
             .background(palette.canvas),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Local Unsynced Queue Card
+        // iOS Spotlight-style Search Pill
+        item(key = "search_bar") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (palette.isDark) palette.surface else palette.well.copy(alpha = 0.72f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text("搜索商户、备注、科目或日期", style = MaterialTheme.typography.bodyMedium, color = palette.ink3)
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = palette.ink, fontSize = 14.5.sp),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        // Local Unsynced Queue (Apple Inset Grouped Card)
         if (unsynced.isNotEmpty()) {
-            item(key = "unsynced_header") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.surface)
-                        .border(1.dp, palette.warn.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            item(key = "unsynced_card") {
+                AppleCard(cornerRadius = 20.dp, padding = 16.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "本机待同步队列（${unsynced.size} 笔）",
+                            text = "本机待同步（${unsynced.size} 笔）",
                             style = MaterialTheme.typography.titleMedium,
                             color = palette.ink
                         )
                         TextButton(onClick = onSyncNow, enabled = !isSyncing) {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.size(4.dp))
                             Text(if (isSyncing) "同步中..." else "立即上传")
                         }
                     }
 
-                    unsynced.forEach { item ->
+                    unsynced.forEachIndexed { idx, item ->
                         val isRejected = item.status == EntrySyncStatus.REJECTED
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.well)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = if (item.payee.isNotBlank()) "${item.payee} · ${item.memo}" else item.memo,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                                 Text(
-                                    text = "${item.date} · ${item.type} · ${item.payAccount.substringAfterLast(':')}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.ink3,
+                                    text = if (item.payee.isNotBlank()) "${item.payee} · ${item.memo}" else item.memo,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Text(
+                                    text = "${item.date} · ${item.payAccount.substringAfterLast(':')}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.ink3
+                                )
                                 if (isRejected && !item.errorMessage.isNullOrBlank()) {
                                     Text(
-                                        text = "校验未通过：${item.errorMessage}",
+                                        text = "校验失败：${item.errorMessage}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.negative
                                     )
@@ -157,36 +178,27 @@ fun LedgerScreen(
                             if (isRejected) {
                                 IconButton(
                                     onClick = { onRetryRejected(item.clientId) },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(30.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "重试", tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "重试", tint = palette.accent, modifier = Modifier.size(17.dp))
                                 }
                             }
                             IconButton(
                                 onClick = { onDeleteUnsynced(item.clientId) },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = palette.ink3, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = palette.ink3, modifier = Modifier.size(17.dp))
                             }
+                        }
+                        if (idx != unsynced.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.border)
                         }
                     }
                 }
             }
         }
 
-        // Search Bar
-        item(key = "search_bar") {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("搜索商户、备注、账户或日期") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
-            )
-        }
-
+        // Apple Wallet Grouped Transactions List
         if (filteredSynced.isEmpty()) {
             item(key = "empty") {
                 Box(
@@ -196,15 +208,27 @@ fun LedgerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (syncedTxs.isEmpty()) "尚未同步服务器流水，下拉或点击右上角同步" else "没有匹配的流水记录",
+                        text = if (syncedTxs.isEmpty()) "尚未同步服务器流水，请点击右上角同步" else "没有匹配的交易流水",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.ink3
                     )
                 }
             }
         } else {
-            items(filteredSynced, key = { it.id }) { tx ->
-                SyncedTxRow(tx = tx, masked = masked)
+            item(key = "wallet_list") {
+                AppleSectionHeader("最近账本流水（${filteredSynced.size} 笔）")
+                AppleCard(cornerRadius = 20.dp, padding = 0.dp) {
+                    filteredSynced.forEachIndexed { idx, tx ->
+                        WalletTxRow(tx = tx, masked = masked)
+                        if (idx != filteredSynced.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 58.dp),
+                                thickness = 0.5.dp,
+                                color = palette.border
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -213,7 +237,7 @@ fun LedgerScreen(
 }
 
 @Composable
-private fun SyncedTxRow(tx: SyncedTxEntity, masked: Boolean) {
+private fun WalletTxRow(tx: SyncedTxEntity, masked: Boolean) {
     val palette = LocalP10kPalette.current
     val title = when {
         tx.payee.isNotBlank() && tx.narration.isNotBlank() -> "${tx.payee} · ${tx.narration}"
@@ -221,56 +245,44 @@ private fun SyncedTxRow(tx: SyncedTxEntity, masked: Boolean) {
         else -> tx.payee.ifBlank { tx.primaryName }
     }
 
-    val (amtColor, signedVal) = when (tx.direction) {
-        "income" -> palette.positive to tx.amount
-        "expense" -> palette.ink to -tx.amount
-        "oci" -> (if (tx.amount >= 0) palette.positive else palette.negative) to tx.amount
-        else -> palette.accent to tx.amount
-    }
-
-    val tagLabel = when (tx.direction) {
-        "income" -> "收入"
-        "expense" -> "支出"
-        "oci" -> "OCI"
-        "opening" -> "期初"
-        else -> "划转"
+    val (icon, iconTint, amtColor, signedVal) = when (tx.direction) {
+        "income" -> Quad(Icons.Rounded.ArrowDownward, palette.positive, palette.positive, tx.amount)
+        "expense" -> Quad(Icons.Rounded.ArrowUpward, palette.negative, palette.ink, -tx.amount)
+        "oci" -> Quad(Icons.Rounded.TrendingUp, palette.indigo, if (tx.amount >= 0) palette.positive else palette.negative, tx.amount)
+        "opening" -> Quad(Icons.Rounded.Flag, palette.teal, palette.ink2, tx.amount)
+        else -> Quad(Icons.Rounded.SwapHoriz, palette.accent, palette.accent, tx.amount)
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
-            .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(13.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(palette.well)
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                ) {
-                    Text(tagLabel, style = MaterialTheme.typography.labelSmall, color = palette.ink2)
-                }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(iconTint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 text = "${tx.date} · ${tx.primaryName} ← ${tx.counterName}",
                 style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.5.sp,
                 color = palette.ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -286,3 +298,5 @@ private fun SyncedTxRow(tx: SyncedTxEntity, masked: Boolean) {
         )
     }
 }
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

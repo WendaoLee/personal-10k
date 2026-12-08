@@ -1,7 +1,7 @@
 package com.personal10k.app.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -19,16 +20,27 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.remote.MobileSnapshotDto
+import com.personal10k.app.data.remote.MobileStatementRowDto
+import com.personal10k.app.ui.components.StringDiagramCard
+import com.personal10k.app.ui.theme.AppleCard
+import com.personal10k.app.ui.theme.AppleSectionHeader
+import com.personal10k.app.ui.theme.AppleSegmentedBar
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
 import java.util.Locale
@@ -44,6 +56,7 @@ fun BriefScreen(
     onSyncNow: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
+    var activeTab by remember { mutableStateOf("ALL") } // ALL, IS, CI, BS, NW, CF
 
     if (snapshot == null) {
         Column(
@@ -56,9 +69,17 @@ fun BriefScreen(
         ) {
             Text("暂无本地财报缓存", style = MaterialTheme.typography.titleMedium, color = palette.ink)
             Spacer(Modifier.height(8.dp))
-            Text("联网同步一次后，即可离线查看完整的资产负债简报与科目余额。", style = MaterialTheme.typography.bodySmall, color = palette.ink3)
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = onSyncNow, enabled = !isSyncing) {
+            Text(
+                "联网同步一次后，即可离线查看完整 String Diagram 与五张 Form 10-K 报表。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.ink3
+            )
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = onSyncNow,
+                enabled = !isSyncing,
+                shape = RoundedCornerShape(14.dp)
+            ) {
                 Text(if (isSyncing) "同步中..." else "立即同步账本")
             }
         }
@@ -72,134 +93,353 @@ fun BriefScreen(
     val otherAssets = accounts.filter { it.root == "Assets" && it.row !in setOf("A_CASH", "A_MMF") && abs(it.balance) >= 0.01 }
     val liabAccounts = accounts.filter { it.root == "Liabilities" && abs(it.balance) >= 0.01 }
 
+    val tabItems = listOf(
+        "ALL" to "全览",
+        "IS" to t("利润", "收支"),
+        "CI" to t("综合", "盈亏"),
+        "BS" to t("资产", "家底"),
+        "NW" to t("权益", "净值"),
+        "CF" to t("现金", "流水")
+    )
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvas),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // Hero Net Worth Card
-        item(key = "hero") {
-            Column(
+        // L0 Interactive 5-Node String Diagram (Always visible, never disappears!)
+        item(key = "string_diagram") {
+            StringDiagramCard(
+                diagram = snapshot.diagram,
+                selectedNode = activeTab.takeIf { it != "ALL" },
+                plainTerm = plainTerm,
+                masked = masked,
+                onSelectNode = { node -> activeTab = node ?: "ALL" }
+            )
+        }
+
+        // L0 -> L1 Dashed Categorical Stem
+        item(key = "stem") {
+            val stemColor = when (activeTab) {
+                "IS" -> palette.accent
+                "CI" -> palette.indigo
+                "NW" -> Color(0xFFAF52DE)
+                "CF" -> palette.teal
+                "BS" -> palette.positive
+                else -> palette.ink3.copy(alpha = 0.45f)
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(palette.surface)
-                    .border(1.dp, palette.border, RoundedCornerShape(16.dp))
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .height(22.dp),
+                contentAlignment = Alignment.Center
             ) {
+                Canvas(modifier = Modifier.width(2.dp).height(22.dp)) {
+                    drawLine(
+                        color = stemColor,
+                        start = Offset(size.width / 2f, 0f),
+                        end = Offset(size.width / 2f, size.height),
+                        strokeWidth = 1.6.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 6f), 0f)
+                    )
+                }
+            }
+        }
+
+        // Apple Segmented Statement Switcher (Synced 1:1 with String Diagram)
+        item(key = "stmt_tabs") {
+            AppleSegmentedBar(
+                items = tabItems,
+                selectedKey = activeTab,
+                onSelect = { activeTab = it }
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (activeTab == "ALL") {
+            // Apple Wallet / Health Executive Net Worth Hero
+            item(key = "hero") {
+                AppleCard(cornerRadius = 22.dp, padding = 18.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = t("股东权益 · 净资产", "当前净身家"),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.ink2
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    if (snapshot.valid && snapshot.maxDiff == 0.0)
+                                        palette.positive.copy(alpha = 0.14f)
+                                    else palette.warn.copy(alpha = 0.16f)
+                                )
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "${snapshot.asOfDate} · ${if (snapshot.valid && snapshot.maxDiff == 0.0) "试算平衡" else "待核对"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.5.sp,
+                                color = if (snapshot.valid && snapshot.maxDiff == 0.0) palette.positive else palette.warn
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Text(
+                        text = MoneyFmt.amount(k.totalEquity, masked),
+                        fontSize = 33.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-1.0).sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.ink
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        MiniStat(t("总资产", "总家底"), MoneyFmt.amount(k.totalAssets, masked), palette.ink)
+                        MiniStat(t("总负债", "总欠款"), MoneyFmt.amount(k.totalLiab, masked), palette.negative)
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        MiniStat(
+                            t("流动净金融资产", "可动用净钱"),
+                            MoneyFmt.amount(k.liquidNetFinancial, masked),
+                            palette.accent
+                        )
+                        MiniStat(
+                            t("负债率 / 流动比", "负债率 / 短期覆盖"),
+                            "${MoneyFmt.pct(k.debtRatio)} · ${k.currentRatio?.let { String.format(Locale.US, "%.2fx", it) } ?: "—"}",
+                            palette.ink2
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            // 2-Column Bento KPI Cards
+            item(key = "bento") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    BentoCard(
+                        modifier = Modifier.weight(1f),
+                        title = t("本月净结余", "本月攒下"),
+                        value = MoneyFmt.amount(k.mtdNetIncome, masked, signed = true),
+                        valueColor = if (k.mtdNetIncome >= 0) palette.positive else palette.negative,
+                        sub = "收 ${MoneyFmt.wan(k.mtdIncome, masked)} · 支 ${MoneyFmt.wan(k.mtdExpense, masked)}"
+                    )
+                    BentoCard(
+                        modifier = Modifier.weight(1f),
+                        title = t("现金及等价物", "手头活钱"),
+                        value = MoneyFmt.amount(k.cashTotal, masked),
+                        valueColor = palette.ink,
+                        sub = "活期 ${MoneyFmt.wan(k.cashLiquid, masked)} · 货基 ${MoneyFmt.wan(k.cashEquiv, masked)}"
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            // Inset Grouped Account Breakdowns
+            if (cashAccounts.isNotEmpty()) {
+                item(key = "cash_sec") {
+                    AppleSectionHeader(t("现金及现金等价物", "手头活钱明细"))
+                    AccountGroupCard(total = k.cashTotal, items = cashAccounts, accentColor = palette.positive, masked = masked)
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+            if (otherAssets.isNotEmpty()) {
+                item(key = "asset_sec") {
+                    AppleSectionHeader(t("投资、应收与非流动资产", "股票、保单、押金与社保"))
+                    AccountGroupCard(total = k.totalAssets - k.cashTotal, items = otherAssets, accentColor = palette.accent, masked = masked)
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+            if (liabAccounts.isNotEmpty()) {
+                item(key = "liab_sec") {
+                    AppleSectionHeader(t("负债明细", "信用卡、分期与借款"))
+                    AccountGroupCard(total = k.totalLiab, items = liabAccounts, accentColor = palette.negative, masked = masked)
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+        } else {
+            // Focused Form 10-K Statement Table (L1 Floating Sheet)
+            val (stmtTitle, stmtSub, rows) = when (activeTab) {
+                "IS" -> Triple(
+                    t("合并利润表", "收支损益表"),
+                    "${snapshot.diagram.periodLabel} · Statements of Operations",
+                    snapshot.statements.IS
+                )
+                "CI" -> Triple(
+                    t("合并综合收益表", "含浮盈总盈亏表"),
+                    "${snapshot.diagram.periodLabel} · Comprehensive Income",
+                    snapshot.statements.CI
+                )
+                "BS" -> Triple(
+                    t("合并资产负债表", "资产与欠款快照"),
+                    "截至 ${snapshot.asOfDate} · Balance Sheet",
+                    snapshot.statements.BS
+                )
+                "NW" -> Triple(
+                    t("合并股东权益变动表", "净资产变动表"),
+                    "${snapshot.diagram.periodLabel} · Shareholders' Equity",
+                    snapshot.statements.NW
+                )
+                else -> Triple(
+                    t("合并现金流量表", "现金进出流水表"),
+                    "${snapshot.diagram.periodLabel} · Cash Flows",
+                    snapshot.statements.CF
+                )
+            }
+
+            item(key = "stmt_sheet_$activeTab") {
+                StatementTableCard(
+                    title = stmtTitle,
+                    subtitle = stmtSub,
+                    rows = rows,
+                    plainTerm = plainTerm,
+                    masked = masked
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+
+        item(key = "end_pad") { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun StatementTableCard(
+    title: String,
+    subtitle: String,
+    rows: List<MobileStatementRowDto>,
+    plainTerm: Boolean,
+    masked: Boolean
+) {
+    val palette = LocalP10kPalette.current
+
+    AppleCard(cornerRadius = 22.dp, padding = 18.dp) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = palette.ink)
+        Spacer(Modifier.height(2.dp))
+        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.ink3)
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.2.dp, color = palette.ink.copy(alpha = 0.75f))
+
+        if (rows.isEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "点击右上角「已同步」拉取最新 5 张表完整明细。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.ink3
+            )
+            return@AppleCard
+        }
+
+        rows.forEach { row ->
+            val label = if (plainTerm) row.labelPlain.ifBlank { row.labelStd } else row.labelStd
+            when (row.kind) {
+                "group" -> {
+                    Spacer(Modifier.height(12.dp))
                     Text(
-                        text = t("股东权益（净资产）", "当前净身家"),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = palette.ink2
                     )
-                    Text(
-                        text = "截至 ${snapshot.asOfDate} · ${if (snapshot.valid && snapshot.maxDiff == 0.0) "试算平衡" else "待核对"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (snapshot.valid && snapshot.maxDiff == 0.0) palette.positive else palette.warn
-                    )
+                    Spacer(Modifier.height(4.dp))
                 }
-
-                Text(
-                    text = MoneyFmt.amount(k.totalEquity, masked),
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.ink
-                )
-
-                HorizontalDivider(color = palette.border)
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    MiniStat(t("总资产", "总家底"), MoneyFmt.amount(k.totalAssets, masked), palette.ink)
-                    MiniStat(t("总负债", "总欠款"), MoneyFmt.amount(k.totalLiab, masked), palette.negative)
+                "subtotal" -> {
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                        Text(
+                            text = row.value?.let { MoneyFmt.amount(it, masked) } ?: "—",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink
+                        )
+                    }
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    MiniStat(
-                        t("流动净金融资产", "可动用净钱"),
-                        MoneyFmt.amount(k.liquidNetFinancial, masked),
-                        palette.accent
-                    )
-                    MiniStat(
-                        t("资产负债率 / 流动比", "负债率 / 短期覆盖"),
-                        "${MoneyFmt.pct(k.debtRatio)} · ${k.currentRatio?.let { String.format(Locale.US, "%.2fx", it) } ?: "—"}",
-                        palette.ink2
-                    )
+                "total" -> {
+                    HorizontalDivider(thickness = 0.8.dp, color = palette.ink.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = palette.ink)
+                        Text(
+                            text = row.value?.let { MoneyFmt.amount(it, masked) } ?: "—",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.4.dp, color = palette.ink.copy(alpha = 0.7f))
+                }
+                "pct" -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodySmall, color = palette.ink3)
+                        Text(
+                            text = row.value?.let { MoneyFmt.pct(it) } ?: "—",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.ink2
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, top = 5.dp, bottom = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodySmall, color = palette.ink2)
+                        Text(
+                            text = row.value?.let { MoneyFmt.amount(it, masked, withSymbol = false) } ?: "—",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.ink
+                        )
+                    }
                 }
             }
         }
-
-        // MTD & Cash Summary Grid
-        item(key = "flow_grid") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    title = t("本月收入 / 支出", "本月进账 / 花销"),
-                    value = MoneyFmt.amount(k.mtdNetIncome, masked, signed = true),
-                    valueColor = if (k.mtdNetIncome >= 0) palette.positive else palette.negative,
-                    sub = "收 ${MoneyFmt.wan(k.mtdIncome, masked)} · 支 ${MoneyFmt.wan(k.mtdExpense, masked)}"
-                )
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    title = t("现金及现金等价物", "手头活钱合计"),
-                    value = MoneyFmt.amount(k.cashTotal, masked),
-                    valueColor = palette.ink,
-                    sub = "活期 ${MoneyFmt.wan(k.cashLiquid, masked)} · 货基 ${MoneyFmt.wan(k.cashEquiv, masked)}"
-                )
-            }
-        }
-
-        // Cash & Cash Equivalents Breakdown
-        if (cashAccounts.isNotEmpty()) {
-            item(key = "cash_list") {
-                AccountGroupCard(
-                    title = t("现金及现金等价物明细", "手头活钱明细"),
-                    total = k.cashTotal,
-                    items = cashAccounts,
-                    accentColor = palette.positive,
-                    masked = masked
-                )
-            }
-        }
-
-        // Other Assets Breakdown
-        if (otherAssets.isNotEmpty()) {
-            item(key = "other_assets") {
-                AccountGroupCard(
-                    title = t("投资、应收与长期资产", "股票、保单、押金与社保"),
-                    total = k.totalAssets - k.cashTotal,
-                    items = otherAssets,
-                    accentColor = palette.accent,
-                    masked = masked
-                )
-            }
-        }
-
-        // Liabilities Breakdown
-        if (liabAccounts.isNotEmpty()) {
-            item(key = "liab_list") {
-                AccountGroupCard(
-                    title = t("流动与非流动负债", "信用卡、分期与借款"),
-                    total = k.totalLiab,
-                    items = liabAccounts,
-                    accentColor = palette.negative,
-                    masked = masked
-                )
-            }
-        }
-
-        item(key = "spacer_end") { Spacer(Modifier.height(12.dp)) }
     }
 }
 
@@ -219,7 +459,7 @@ private fun MiniStat(label: String, value: String, color: Color) {
 }
 
 @Composable
-private fun MetricCard(
+private fun BentoCard(
     modifier: Modifier,
     title: String,
     value: String,
@@ -227,29 +467,24 @@ private fun MetricCard(
     sub: String
 ) {
     val palette = LocalP10kPalette.current
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Text(title, style = MaterialTheme.typography.bodySmall, color = palette.ink3)
+    AppleCard(modifier = modifier, cornerRadius = 18.dp, padding = 14.dp) {
+        Text(title, style = MaterialTheme.typography.bodySmall, color = palette.ink2)
+        Spacer(Modifier.height(5.dp))
         Text(
             text = value,
             fontSize = 18.sp,
             fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
             color = valueColor
         )
-        Text(sub, style = MaterialTheme.typography.labelSmall, color = palette.ink3)
+        Spacer(Modifier.height(4.dp))
+        Text(sub, style = MaterialTheme.typography.labelSmall, fontSize = 10.5.sp, color = palette.ink3)
     }
 }
 
 @Composable
 private fun AccountGroupCard(
-    title: String,
     total: Double,
     items: List<AccountCacheEntity>,
     accentColor: Color,
@@ -257,62 +492,47 @@ private fun AccountGroupCard(
 ) {
     val palette = LocalP10kPalette.current
     val denom = abs(total).coerceAtLeast(1.0)
+    val sorted = items.sortedByDescending { abs(it.balance) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = palette.ink)
-            Text(
-                text = MoneyFmt.amount(total, masked),
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                color = accentColor
-            )
-        }
-
-        items.sortedByDescending { abs(it.balance) }.forEach { acc ->
+    AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
+        sorted.forEachIndexed { idx, acc ->
             val ratio = (abs(acc.balance) / denom).toFloat().coerceIn(0f, 1f)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(acc.name, style = MaterialTheme.typography.bodySmall, color = palette.ink2)
+                    Text(acc.name, style = MaterialTheme.typography.bodyMedium, fontSize = 13.5.sp, color = palette.ink)
                     Text(
                         text = MoneyFmt.amount(acc.balance, masked),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 13.5.sp,
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         color = palette.ink
                     )
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(3.dp))
                         .background(palette.well)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(ratio)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(accentColor.copy(alpha = 0.72f))
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(accentColor.copy(alpha = 0.85f))
                     )
                 }
+            }
+            if (idx != sorted.lastIndex) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
