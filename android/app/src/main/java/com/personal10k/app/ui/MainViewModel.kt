@@ -1,9 +1,15 @@
 package com.personal10k.app.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal10k.app.data.LedgerRepository
+import com.personal10k.app.data.ai.AiChatMessage
+import com.personal10k.app.data.ai.AiDraftEntry
+import com.personal10k.app.data.ai.DeepSeekClient
+import com.personal10k.app.data.ai.EncodedImage
+import com.personal10k.app.data.ai.ImageEncoder
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.AppDatabase
 import com.personal10k.app.data.local.PendingEntryEntity
@@ -11,6 +17,7 @@ import com.personal10k.app.data.local.SyncedTxEntity
 import com.personal10k.app.data.remote.ApiClient
 import com.personal10k.app.data.remote.MobileSnapshotDto
 import com.personal10k.app.data.remote.UnauthorizedException
+import com.personal10k.app.data.security.AiConfig
 import com.personal10k.app.data.security.CredentialStore
 import com.personal10k.app.data.security.PairedCredentials
 import com.personal10k.app.data.security.ThemeMode
@@ -23,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 
 data class UiBanner(val message: String, val isError: Boolean = false, val id: Long = System.currentTimeMillis())
 
@@ -47,6 +55,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = ApiClient()
     private val repo = LedgerRepository(db, api, creds)
     private val updater = AppUpdater()
+    private val aiClient = DeepSeekClient()
 
     private val _credentials = MutableStateFlow(creds.getCredentials())
     val credentials: StateFlow<PairedCredentials?> = _credentials.asStateFlow()
@@ -68,6 +77,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isMutating = MutableStateFlow(false)
     val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
+
+    private val _aiConfig = MutableStateFlow(creds.getAiConfig())
+    val aiConfig: StateFlow<AiConfig> = _aiConfig.asStateFlow()
+
+    private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
+    val aiMessages: StateFlow<List<AiChatMessage>> = _aiMessages.asStateFlow()
+
+    private val _aiPendingImages = MutableStateFlow<List<EncodedImage>>(emptyList())
+    val aiPendingImages: StateFlow<List<EncodedImage>> = _aiPendingImages.asStateFlow()
+
+    private val _isAiSending = MutableStateFlow(false)
+    val isAiSending: StateFlow<Boolean> = _isAiSending.asStateFlow()
+
+    private val _isTestingAiConfig = MutableStateFlow(false)
+    val isTestingAiConfig: StateFlow<Boolean> = _isTestingAiConfig.asStateFlow()
+
+    private val _aiConfigTestResult = MutableStateFlow<String?>(null)
+    val aiConfigTestResult: StateFlow<String?> = _aiConfigTestResult.asStateFlow()
+
+    private val _aiUseReasoner = MutableStateFlow(false)
+    val aiUseReasoner: StateFlow<Boolean> = _aiUseReasoner.asStateFlow()
+
+    private val _openAiRequested = MutableStateFlow(false)
+    val openAiRequested: StateFlow<Boolean> = _openAiRequested.asStateFlow()
 
     private val _lastSyncTime = MutableStateFlow(creds.getLastSyncTime())
     val lastSyncTime: StateFlow<String?> = _lastSyncTime.asStateFlow()
@@ -525,4 +558,196 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun buildExportText(): String = repo.buildLocalBeancountExport()
+
+    // ===== Client-side DeepSeek AI Assistant =====
+
+    fun consumeOpenAiRequest() {
+        _openAiRequested.value = false
+    }
+
+    fun receiveSharedImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _openAiRequested.value = true
+        attachAiImages(uris)
+    }
+
+    fun saveAiConfig(cfg: AiConfig) {
+        creds.saveAiConfig(cfg)
+        _aiConfig.value = creds.getAiConfig()
+        _banner.value = UiBanner("AI 配置已保存在本机 Keystore")
+    }
+
+    fun clearAiConfigTestResult() {
+        _aiConfigTestResult.value = null
+    }
+
+    fun testAiConfig(cfg: AiConfig) {
+        if (_isTestingAiConfig.value) return
+        viewModelScope.launch {
+            _isTestingAiConfig.value = true
+            _aiConfigTestResult.value = null
+            try {
+                val models = aiClient.testConnection(cfg)
+                val preview = models.take(5).joinToString(", ")
+                _aiConfigTestResult.value = if (models.isNotEmpty()) {
+                    "连接成功，可用模型：$preview"
+                } else {
+                    "连接成功"
+                }
+            } catch (e: Exception) {
+                _aiConfigTestResult.value = e.message ?: "连接失败"
+            } finally {
+                _isTestingAiConfig.value = false
+            }
+        }
+    }
+
+    fun toggleAiReasoner() {
+        _aiUseReasoner.value = !_aiUseReasoner.value
+    }
+
+    fun attachAiImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val current = _aiPendingImages.value.toMutableList()
+            for (u in uris) {
+                if (current.size >= 4) break
+                runCatching {
+                    ImageEncoder.encodeUri(getApplication(), u, UUID.randomUUID().toString())
+                }.onSuccess { encoded ->
+                    current.add(encoded)
+                }.onFailure { err ->
+                    _banner.value = UiBanner("图片读取失败：${err.message}", isError = true)
+                }
+            }
+            _aiPendingImages.value = current
+        }
+    }
+
+    fun removeAiPendingImage(id: String) {
+        _aiPendingImages.value = _aiPendingImages.value.filterNot { it.id == id }
+    }
+
+    fun clearAiChat() {
+        if (_isAiSending.value) return
+        _aiMessages.value = emptyList()
+        _aiPendingImages.value = emptyList()
+    }
+
+    fun sendAiMessage(rawText: String) {
+        if (_isAiSending.value) return
+        val cfg = _aiConfig.value
+        if (!cfg.isConfigured) {
+            _banner.value = UiBanner("请先配置 DeepSeek API Key", isError = true)
+            return
+        }
+        val text = rawText.trim()
+        val images = _aiPendingImages.value
+        if (text.isEmpty() && images.isEmpty()) return
+
+        val historySnapshot = _aiMessages.value
+        val userMsg = AiChatMessage(
+            role = "user",
+            text = text.ifEmpty { "请识别截图中的账单并整理记账草稿" },
+            imagePreviews = images
+        )
+        _aiMessages.value = historySnapshot + userMsg
+        _aiPendingImages.value = emptyList()
+
+        viewModelScope.launch {
+            _isAiSending.value = true
+            try {
+                val res = aiClient.chat(
+                    config = cfg,
+                    useReasoner = _aiUseReasoner.value,
+                    history = historySnapshot,
+                    userText = text,
+                    attachedImages = images,
+                    snapshot = snapshot.value,
+                    accounts = cachedAccounts.value,
+                    syncedTxs = syncedTxs.value,
+                    unsynced = unsyncedEntries.value
+                )
+                val assistantMsg = AiChatMessage(
+                    role = "assistant",
+                    text = res.replyText,
+                    reasoning = res.reasoningText,
+                    modelUsed = res.modelUsed,
+                    drafts = res.drafts
+                )
+                _aiMessages.value = _aiMessages.value + assistantMsg
+            } catch (e: Exception) {
+                val errMsg = AiChatMessage(
+                    role = "assistant",
+                    text = e.message ?: "请求 DeepSeek 失败，请检查网络或 API Key",
+                    isError = true
+                )
+                _aiMessages.value = _aiMessages.value + errMsg
+            } finally {
+                _isAiSending.value = false
+            }
+        }
+    }
+
+    fun updateAiDraft(msgId: String, updated: AiDraftEntry) {
+        _aiMessages.value = _aiMessages.value.map { msg ->
+            if (msg.id != msgId) msg
+            else msg.copy(drafts = msg.drafts.map { if (it.id == updated.id) updated else it })
+        }
+    }
+
+    fun commitAiDraft(msgId: String, draft: AiDraftEntry) {
+        if (draft.committed || draft.frozenWarning != null) return
+        viewModelScope.launch {
+            try {
+                repo.saveEntryLocally(
+                    date = draft.date,
+                    type = draft.type,
+                    payee = draft.payee,
+                    memo = draft.memo,
+                    amount = draft.amount,
+                    category = draft.category,
+                    payAccount = draft.payAccount
+                )
+                updateAiDraft(msgId, draft.copy(committed = true))
+                _banner.value = UiBanner("已确认入账并同步")
+                syncNow(silent = true)
+            } catch (e: Exception) {
+                _banner.value = UiBanner("入账失败：${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun commitAllAiDrafts(msgId: String) {
+        val msg = _aiMessages.value.firstOrNull { it.id == msgId } ?: return
+        val targets = msg.drafts.filter { !it.committed && it.frozenWarning == null }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            val committedIds = mutableSetOf<String>()
+            for (d in targets) {
+                runCatching {
+                    repo.saveEntryLocally(
+                        date = d.date,
+                        type = d.type,
+                        payee = d.payee,
+                        memo = d.memo,
+                        amount = d.amount,
+                        category = d.category,
+                        payAccount = d.payAccount
+                    )
+                    committedIds.add(d.id)
+                    count++
+                }
+            }
+            if (committedIds.isNotEmpty()) {
+                _aiMessages.value = _aiMessages.value.map { m ->
+                    if (m.id != msgId) m
+                    else m.copy(drafts = m.drafts.map { if (it.id in committedIds) it.copy(committed = true) else it })
+                }
+                _banner.value = UiBanner("已批量入账 $count 笔并同步")
+                syncNow(silent = true)
+            }
+        }
+    }
 }

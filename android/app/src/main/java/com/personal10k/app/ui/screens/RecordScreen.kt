@@ -27,13 +27,10 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShowChart
-import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -147,7 +144,7 @@ fun RecordScreen(
     accountOrder: List<String>,
     plainTerm: Boolean,
     masked: Boolean,
-    onUpdateAccountOrder: (List<String>) -> Unit,
+    onOpenAccountOrder: () -> Unit,
     onSave: (
         date: String,
         type: String,
@@ -171,7 +168,6 @@ fun RecordScreen(
     var showMoreTypesSheet by remember { mutableStateOf(false) }
     var showCategorySheet by remember { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
-    var reorderAccountsMode by remember { mutableStateOf(false) }
     var showMemoSheet by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
 
@@ -408,10 +404,7 @@ fun RecordScreen(
             else -> "选择支付账户"
         }
         ModalBottomSheet(
-            onDismissRequest = {
-                showAccountSheet = false
-                reorderAccountsMode = false
-            },
+            onDismissRequest = { showAccountSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = palette.canvas
         ) {
@@ -429,12 +422,16 @@ fun RecordScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (reorderAccountsMode) "调整默认账户顺序" else sheetTitle,
+                        text = sheetTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.ink
                     )
-                    TextButton(onClick = { reorderAccountsMode = !reorderAccountsMode }) {
-                        Text(if (reorderAccountsMode) "完成" else "排序", fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = {
+                        showAccountSheet = false
+                        hasManualPayPick = false
+                        onOpenAccountOrder()
+                    }) {
+                        Text("拖拽排序", fontWeight = FontWeight.SemiBold)
                     }
                 }
                 AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
@@ -445,25 +442,17 @@ fun RecordScreen(
                     ) {
                         itemsIndexed(payOptions, key = { _, it -> it.account }) { idx, opt ->
                             val active = opt.account == selectedPay
-                            fun commitOrder(newList: List<String>) {
-                                val merged = (newList + accountOrder).distinct()
-                                onUpdateAccountOrder(merged)
-                                if (newList.isNotEmpty()) {
-                                    hasManualPayPick = false
-                                    selectedPay = newList.first()
-                                }
-                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(if (!reorderAccountsMode && active) palette.accentSoft.copy(alpha = 0.55f) else Color.Transparent)
-                                    .clickable(enabled = !reorderAccountsMode) {
+                                    .background(if (active) palette.accentSoft.copy(alpha = 0.55f) else Color.Transparent)
+                                    .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         hasManualPayPick = true
                                         selectedPay = opt.account
                                         showAccountSheet = false
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -478,82 +467,25 @@ fun RecordScreen(
                                     text = opt.cleanName,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontSize = 15.sp,
-                                    fontWeight = if (!reorderAccountsMode && active) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (!reorderAccountsMode && active) palette.accent else palette.ink,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) palette.accent else palette.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (reorderAccountsMode) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (idx > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(palette.canvas)
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        val cur = payOptions.map { it.account }.toMutableList()
-                                                        val moved = cur.removeAt(idx)
-                                                        cur.add(0, moved)
-                                                        commitOrder(cur)
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Rounded.VerticalAlignTop, contentDescription = "置顶默认", tint = palette.accent, modifier = Modifier.size(16.dp))
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(palette.canvas)
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        val cur = payOptions.map { it.account }.toMutableList()
-                                                        val moved = cur.removeAt(idx)
-                                                        cur.add(idx - 1, moved)
-                                                        commitOrder(cur)
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "上移", tint = palette.ink2, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                        if (idx < payOptions.lastIndex) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(palette.canvas)
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        val cur = payOptions.map { it.account }.toMutableList()
-                                                        val moved = cur.removeAt(idx)
-                                                        cur.add(idx + 1, moved)
-                                                        commitOrder(cur)
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "下移", tint = palette.ink2, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    opt.balance?.let { bal ->
-                                        Text(
-                                            text = MoneyFmt.amount(bal, masked),
-                                            style = TextStyle(
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                fontFeatureSettings = "tnum"
-                                            ),
-                                            color = palette.ink2
-                                        )
-                                    }
-                                    if (active) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                                    }
+                                opt.balance?.let { bal ->
+                                    Text(
+                                        text = MoneyFmt.amount(bal, masked),
+                                        style = TextStyle(
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = palette.ink2
+                                    )
+                                }
+                                if (active) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                                 }
                             }
                             if (idx != payOptions.lastIndex) {

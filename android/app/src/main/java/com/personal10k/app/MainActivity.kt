@@ -1,11 +1,16 @@
 package com.personal10k.app
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -29,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Translate
@@ -48,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -65,6 +72,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.personal10k.app.ui.MainViewModel
 import com.personal10k.app.ui.pairing.PairingScreen
+import com.personal10k.app.ui.screens.AccountOrderScreen
+import com.personal10k.app.ui.screens.AiChatScreen
 import com.personal10k.app.ui.screens.BriefScreen
 import com.personal10k.app.ui.screens.LedgerScreen
 import com.personal10k.app.ui.screens.RecordScreen
@@ -75,11 +84,13 @@ import com.personal10k.app.ui.theme.resolveIsDark
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val vm: MainViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingShareIntent(intent)
         setContent {
-            val vm: MainViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
             val isDark = resolveIsDark(themeMode)
 
@@ -103,6 +114,44 @@ class MainActivity : ComponentActivity() {
             Personal10KTheme(themeMode = themeMode) {
                 Personal10KAppRoot(vm = vm)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val uris = mutableListOf<Uri>()
+        when (incoming.action) {
+            Intent.ACTION_SEND -> {
+                if (incoming.type?.startsWith("image/") == true) {
+                    val u = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        incoming.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                    if (u != null) uris.add(u)
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                if (incoming.type?.startsWith("image/") == true) {
+                    val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        incoming.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        incoming.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                    }
+                    if (list != null) uris.addAll(list)
+                }
+            }
+        }
+        if (uris.isNotEmpty()) {
+            vm.receiveSharedImages(uris)
         }
     }
 }
@@ -156,9 +205,80 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val masked by vm.masked.collectAsState()
     val accountOrder by vm.accountOrder.collectAsState()
     val isMutating by vm.isMutating.collectAsState()
+    val aiConfig by vm.aiConfig.collectAsState()
+    val aiMessages by vm.aiMessages.collectAsState()
+    val aiPendingImages by vm.aiPendingImages.collectAsState()
+    val isAiSending by vm.isAiSending.collectAsState()
+    val isTestingAiConfig by vm.isTestingAiConfig.collectAsState()
+    val aiConfigTestResult by vm.aiConfigTestResult.collectAsState()
+    val aiUseReasoner by vm.aiUseReasoner.collectAsState()
+    val openAiRequested by vm.openAiRequested.collectAsState()
     val updateState by vm.updateState.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
+    var showAccountOrderScreen by remember { mutableStateOf(false) }
+    var showAiScreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openAiRequested) {
+        if (openAiRequested) {
+            showAiScreen = true
+            vm.consumeOpenAiRequest()
+        }
+    }
+
+    if (showAccountOrderScreen) {
+        BackHandler { showAccountOrderScreen = false }
+        Box(modifier = Modifier.fillMaxSize()) {
+            AccountOrderScreen(
+                accounts = accounts,
+                accountOrder = accountOrder,
+                masked = masked,
+                onSaveOrder = vm::updateAccountOrder,
+                onResetOrder = vm::resetAccountOrder,
+                onBack = { showAccountOrderScreen = false }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+            )
+        }
+        return
+    }
+
+    if (showAiScreen) {
+        BackHandler { showAiScreen = false }
+        Box(modifier = Modifier.fillMaxSize()) {
+            AiChatScreen(
+                aiConfig = aiConfig,
+                messages = aiMessages,
+                pendingImages = aiPendingImages,
+                isSending = isAiSending,
+                isTestingConfig = isTestingAiConfig,
+                configTestResult = aiConfigTestResult,
+                useReasoner = aiUseReasoner,
+                accounts = accounts,
+                accountOrder = accountOrder,
+                masked = masked,
+                onToggleReasoner = vm::toggleAiReasoner,
+                onSaveAiConfig = vm::saveAiConfig,
+                onTestAiConfig = vm::testAiConfig,
+                onClearConfigTestResult = vm::clearAiConfigTestResult,
+                onAttachUris = vm::attachAiImages,
+                onRemovePendingImage = vm::removeAiPendingImage,
+                onSend = vm::sendAiMessage,
+                onUpdateDraft = vm::updateAiDraft,
+                onCommitDraft = vm::commitAiDraft,
+                onCommitAllDrafts = vm::commitAllAiDrafts,
+                onClearChat = vm::clearAiChat,
+                onBack = { showAiScreen = false }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 64.dp)
+            )
+        }
+        return
+    }
     val tabs = listOf(
         NavTab(if (plainTerm) "家底" else "财报", Icons.Rounded.AccountTree),
         NavTab("记一笔", Icons.Rounded.AddCircleOutline),
@@ -224,6 +344,24 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(palette.accentSoft)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showAiScreen = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "AI 记账助手",
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -352,7 +490,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     accountOrder = accountOrder,
                     plainTerm = plainTerm,
                     masked = masked,
-                    onUpdateAccountOrder = vm::updateAccountOrder,
+                    onOpenAccountOrder = { showAccountOrderScreen = true },
                     onSave = { date, type, payee, memo, amount, cat, pay, onSaved ->
                         vm.recordEntry(date, type, payee, memo, amount, cat, pay, onSaved)
                     }
@@ -383,13 +521,18 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     masked = masked,
                     accounts = accounts,
                     accountOrder = accountOrder,
+                    aiConfig = aiConfig,
+                    isTestingAiConfig = isTestingAiConfig,
+                    aiConfigTestResult = aiConfigTestResult,
                     updateState = updateState,
                     onSyncNow = { vm.syncNow(silent = false) },
                     onSetTheme = vm::setThemeMode,
                     onTogglePlainTerm = vm::togglePlainTerm,
                     onToggleMask = vm::toggleMask,
-                    onUpdateAccountOrder = vm::updateAccountOrder,
-                    onResetAccountOrder = vm::resetAccountOrder,
+                    onOpenAccountOrder = { showAccountOrderScreen = true },
+                    onSaveAiConfig = vm::saveAiConfig,
+                    onTestAiConfig = vm::testAiConfig,
+                    onClearAiTestResult = vm::clearAiConfigTestResult,
                     onCheckUpdates = vm::openUpdateSheet,
                     onDownloadUpdate = vm::downloadAndInstallUpdate,
                     onDismissUpdateSheet = vm::dismissUpdateSheet,

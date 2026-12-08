@@ -12,6 +12,23 @@ data class PairedCredentials(
     val deviceName: String
 )
 
+data class AiConfig(
+    val apiKey: String = "",
+    val baseUrl: String = DEFAULT_BASE_URL,
+    val visionModel: String = DEFAULT_VISION_MODEL,
+    val chatModel: String = DEFAULT_CHAT_MODEL,
+    val reasonerModel: String = DEFAULT_REASONER_MODEL
+) {
+    val isConfigured: Boolean get() = apiKey.isNotBlank()
+
+    companion object {
+        const val DEFAULT_BASE_URL = "https://api.deepseek.com"
+        const val DEFAULT_VISION_MODEL = "deepseek-flash"
+        const val DEFAULT_CHAT_MODEL = "deepseek-chat"
+        const val DEFAULT_REASONER_MODEL = "deepseek-reasoner"
+    }
+}
+
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 class CredentialStore(context: Context) {
@@ -79,7 +96,43 @@ class CredentialStore(context: Context) {
     }
 
     fun clearCredentials() {
-        securePrefs.edit().clear().apply()
+        securePrefs.edit()
+            .remove(KEY_SERVER_URL)
+            .remove(KEY_DEVICE_TOKEN)
+            .remove(KEY_DEVICE_ID)
+            .remove(KEY_DEVICE_NAME)
+            .apply()
+    }
+
+    fun getAiConfig(): AiConfig {
+        val key = securePrefs.getString(KEY_AI_API_KEY, "").orEmpty().trim()
+        val baseUrl = uiPrefs.getString(KEY_AI_BASE_URL, AiConfig.DEFAULT_BASE_URL)
+            .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_BASE_URL }
+        val vision = uiPrefs.getString(KEY_AI_VISION_MODEL, AiConfig.DEFAULT_VISION_MODEL)
+            .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_VISION_MODEL }
+        val chat = uiPrefs.getString(KEY_AI_CHAT_MODEL, AiConfig.DEFAULT_CHAT_MODEL)
+            .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_CHAT_MODEL }
+        val reasoner = uiPrefs.getString(KEY_AI_REASONER_MODEL, AiConfig.DEFAULT_REASONER_MODEL)
+            .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_REASONER_MODEL }
+        return AiConfig(
+            apiKey = key,
+            baseUrl = baseUrl,
+            visionModel = vision,
+            chatModel = chat,
+            reasonerModel = reasoner
+        )
+    }
+
+    fun saveAiConfig(cfg: AiConfig) {
+        securePrefs.edit()
+            .putString(KEY_AI_API_KEY, cfg.apiKey.trim())
+            .apply()
+        uiPrefs.edit()
+            .putString(KEY_AI_BASE_URL, cfg.baseUrl.trim().trimEnd('/').ifEmpty { AiConfig.DEFAULT_BASE_URL })
+            .putString(KEY_AI_VISION_MODEL, cfg.visionModel.trim().ifEmpty { AiConfig.DEFAULT_VISION_MODEL })
+            .putString(KEY_AI_CHAT_MODEL, cfg.chatModel.trim().ifEmpty { AiConfig.DEFAULT_CHAT_MODEL })
+            .putString(KEY_AI_REASONER_MODEL, cfg.reasonerModel.trim().ifEmpty { AiConfig.DEFAULT_REASONER_MODEL })
+            .apply()
     }
 
     fun getThemeMode(): ThemeMode {
@@ -145,5 +198,10 @@ class CredentialStore(context: Context) {
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
         private const val KEY_ACCOUNT_ORDER = "account_order"
         private const val KEY_SELECTED_PERIOD = "selected_period"
+        private const val KEY_AI_API_KEY = "ai_api_key"
+        private const val KEY_AI_BASE_URL = "ai_base_url"
+        private const val KEY_AI_VISION_MODEL = "ai_vision_model"
+        private const val KEY_AI_CHAT_MODEL = "ai_chat_model"
+        private const val KEY_AI_REASONER_MODEL = "ai_reasoner_model"
     }
 }
