@@ -374,9 +374,6 @@ fun AiChatScreen(
         )
     }
 
-    // Keep top header calm and optically centered at all times; show prompt only if unconfigured
-    val headerSubHint = if (!aiConfig.isConfigured) "点击配置 Key" else null
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -402,39 +399,28 @@ fun AiChatScreen(
                 )
             }
 
-            // Center: Optically centered Jingjing Avatar + Name (tap to open API config)
-            Column(
+            // Center: Pure avatar-only anchor (tap to open API config)
+            Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(CircleShape)
                     .clickable { showConfigSheet = true }
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .padding(2.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.avatar_jingjing),
                     contentDescription = "鲸鲸头像",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .border(0.5.dp, hairline, CircleShape)
+                        .border(
+                            width = if (!aiConfig.isConfigured) 1.5.dp else 0.75.dp,
+                            color = if (!aiConfig.isConfigured) palette.warn else hairline,
+                            shape = CircleShape
+                        )
                 )
-                Text(
-                    text = "鲸鲸",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.ink
-                )
-                if (!headerSubHint.isNullOrBlank()) {
-                    Text(
-                        text = headerSubHint,
-                        fontSize = 11.sp,
-                        color = palette.warn,
-                        maxLines = 1
-                    )
-                }
             }
 
             Row(
