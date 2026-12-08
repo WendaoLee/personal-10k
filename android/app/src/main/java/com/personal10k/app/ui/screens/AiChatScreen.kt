@@ -374,15 +374,8 @@ fun AiChatScreen(
         )
     }
 
-    val headerLiveStatus = when {
-        isRecordingVoice -> if (isCancellingVoice) "松开取消" else "正在聆听"
-        isTranscribingVoice -> "正在听写"
-        isOcringDoc -> "正在识别文档"
-        isSending -> lastMsg?.statusNote?.removeSuffix("...") ?: "思考中"
-        speakingMessageId != null -> "正在朗读"
-        !aiConfig.isConfigured -> "点击配置 Key"
-        else -> null
-    }
+    // Keep top header calm and optically centered at all times; show prompt only if unconfigured
+    val headerSubHint = if (!aiConfig.isConfigured) "点击配置 Key" else null
 
     Column(
         modifier = Modifier
@@ -409,7 +402,7 @@ fun AiChatScreen(
                 )
             }
 
-            // Center: Clean Jingjing Avatar + Name (tap to open API config)
+            // Center: Optically centered Jingjing Avatar + Name (tap to open API config)
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -428,24 +421,19 @@ fun AiChatScreen(
                         .clip(CircleShape)
                         .border(0.5.dp, hairline, CircleShape)
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                Text(
+                    text = "鲸鲸",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink
+                )
+                if (!headerSubHint.isNullOrBlank()) {
                     Text(
-                        text = "鲸鲸",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.ink
+                        text = headerSubHint,
+                        fontSize = 11.sp,
+                        color = palette.warn,
+                        maxLines = 1
                     )
-                    if (!headerLiveStatus.isNullOrBlank()) {
-                        Text(
-                            text = "· $headerLiveStatus",
-                            fontSize = 11.5.sp,
-                            color = if (!aiConfig.isConfigured) palette.warn else palette.accent,
-                            maxLines = 1
-                        )
-                    }
                 }
             }
 
@@ -1019,6 +1007,32 @@ fun AiChatScreen(
 }
 
 @Composable
+private fun TypingDotsIndicator(color: Color) {
+    val infinite = rememberInfiniteTransition(label = "typingDots")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Restart),
+        label = "dotPhase"
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (i in 0..2) {
+            val dist = kotlin.math.abs(phase - i).let { if (it > 1.5f) 3f - it else it }
+            val alpha = (1f - (dist * 0.65f)).coerceIn(0.25f, 1f)
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = alpha))
+            )
+        }
+    }
+}
+
+@Composable
 private fun VoiceOverlayHud(
     isTranscribing: Boolean,
     isCancelling: Boolean,
@@ -1272,18 +1286,6 @@ private fun AssistantBodySection(
                 fontWeight = FontWeight.SemiBold,
                 color = palette.ink2
             )
-            if (msg.isStreaming && !msg.statusNote.isNullOrBlank()) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.6.dp,
-                    color = palette.accent
-                )
-                Text(
-                    text = msg.statusNote,
-                    fontSize = 12.sp,
-                    color = palette.accent
-                )
-            }
         }
 
         if (!msg.reasoning.isNullOrBlank()) {
@@ -1295,13 +1297,16 @@ private fun AssistantBodySection(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (msg.isStreaming && msg.text.isBlank()) {
+                        TypingDotsIndicator(color = palette.accent)
+                    }
                     Text(
-                        text = if (msg.isStreaming && msg.text.isBlank()) "正在深度思考..." else "思考过程",
+                        text = if (msg.isStreaming && msg.text.isBlank()) "正在深度思考" else "已深度思考",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = palette.ink3
+                        color = if (msg.isStreaming && msg.text.isBlank()) palette.accent else palette.ink3
                     )
                     Icon(
                         imageVector = if (showReasoning) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
@@ -1358,13 +1363,18 @@ private fun AssistantBodySection(
                 )
             }
         } else if (msg.isStreaming && msg.reasoning.isNullOrBlank()) {
+            // Single clean pulsing dots + status row (never duplicated in header or body!)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(vertical = 2.dp)
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = palette.accent)
-                Text(msg.statusNote ?: "正在生成...", fontSize = 13.5.sp, color = palette.ink3)
+                TypingDotsIndicator(color = palette.accent)
+                Text(
+                    text = (msg.statusNote ?: "思考中").removeSuffix("..."),
+                    fontSize = 13.5.sp,
+                    color = palette.ink2
+                )
             }
         }
 
