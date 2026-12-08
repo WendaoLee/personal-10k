@@ -1,0 +1,133 @@
+; =============================================================================
+; 个人财务报告标准科目表 (Chart of Accounts)
+; metadata:
+;   name  : 前端展示的中文科目名
+;   row   : 10-K 主表聚合行键
+; =============================================================================
+
+; --- 流动资产 Current Assets ---
+2023-12-31 open Assets:Cash:CMB CNY
+  name: "招商银行活期"
+  row: "A_CASH"
+2023-12-31 open Assets:Cash:ICBC CNY
+  name: "工商银行活期"
+  row: "A_CASH"
+2023-12-31 open Assets:Cash:WeChat CNY
+  name: "微信零钱"
+  row: "A_CASH"
+2023-12-31 open Assets:Cash:Alipay CNY
+  name: "支付宝余额"
+  row: "A_CASH"
+2023-12-31 open Assets:Cash:MoneyMarket CNY
+  name: "货币基金（余额宝/朝朝宝）"
+  row: "A_MMF"
+2023-12-31 open Assets:Broker:CashCNY CNY
+  name: "A股券商资金户"
+  row: "A_CASH"
+2023-12-31 open Assets:Broker:CashUSD USD
+  name: "美股券商美元户"
+  row: "A_CASH"
+2023-12-31 open Assets:Invest:ShortTerm CNY
+  name: "短期理财与债基"
+  row: "A_SHORT_INV"
+2023-12-31 open Assets:Receivables CNY
+  name: "应收与待报销"
+  row: "A_RECV"
+
+; --- 非流动资产 Non-Current Assets ---
+2023-12-31 open Assets:Broker:CSI300 CSI300
+  name: "沪深300 ETF (510300)"
+  row: "A_EQUITY"
+2023-12-31 open Assets:Broker:QQQ QQQ
+  name: "纳指100 ETF (QQQ)"
+  row: "A_EQUITY"
+2023-12-31 open Assets:Broker:Snapshot CNY
+  name: "其他证券账户（快照）"
+  row: "A_EQUITY"
+2023-12-31 open Assets:Retirement CNY
+  name: "公积金与养老金"
+  row: "A_RETIRE"
+2023-12-31 open Assets:Fixed:Property CNY
+  name: "自住房产（历史成本）"
+  row: "A_FIXED"
+2023-12-31 open Assets:Fixed:Equipment CNY
+  name: "大额电子与办公设备"
+  row: "A_FIXED"
+2023-12-31 open Assets:Fixed:AccumDep CNY
+  name: "累计折旧"
+  row: "A_ACCUM_DEP"
+
+; --- 负债 Liabilities ---
+2023-12-31 open Liabilities:CreditCard:CMB CNY
+  name: "招行信用卡"
+  row: "L_CC"
+2023-12-31 open Liabilities:ShortTerm CNY
+  name: "其他短期应付（花呗/税费）"
+  row: "L_PAYABLE"
+2023-12-31 open Liabilities:Mortgage CNY
+  name: "长期住房按揭贷款"
+  row: "L_MORTGAGE"
+
+; --- 个人净资产 Equity ---
+2023-12-31 open Equity:OpeningBalances
+  name: "期初初始资本"
+  row: "E_OPENING"
+2023-12-31 open Equity:Adjustments
+  name: "汇率与对账调整"
+  row: "E_ADJ"
+
+; --- 收入 Income ---
+2023-12-31 open Income:Salary CNY
+  name: "工资薪金"
+  row: "R_SALARY"
+2023-12-31 open Income:Bonus CNY
+  name: "年终奖与绩效"
+  row: "R_BONUS"
+2023-12-31 open Income:Side CNY
+  name: "副业与咨询"
+  row: "R_SIDE"
+2023-12-31 open Income:Investment:Dividend
+  name: "股息与理财利息"
+  row: "R_DIVIDEND"
+2023-12-31 open Income:Investment:Realized
+  name: "已实现投资净收益"
+  row: "R_REALIZED"
+
+; --- 刚性生活支出 Cost of Living ---
+2023-12-31 open Expenses:Living:Housing CNY
+  name: "居住与水电网"
+  row: "X_HOUSING"
+2023-12-31 open Expenses:Living:Food CNY
+  name: "餐饮与日常采买"
+  row: "X_FOOD"
+2023-12-31 open Expenses:Living:Transport CNY
+  name: "交通与通勤"
+  row: "X_TRANSPORT"
+2023-12-31 open Expenses:Living:Health CNY
+  name: "医疗与商业保险"
+  row: "X_HEALTH"
+
+; --- 弹性与成长支出 Operating Expenses ---
+2023-12-31 open Expenses:OpEx:Growth CNY
+  name: "学习与软件订阅"
+  row: "X_GROWTH"
+2023-12-31 open Expenses:OpEx:Lifestyle CNY
+  name: "购物、休闲与社交"
+  row: "X_LIFESTYLE"
+2023-12-31 open Expenses:OpEx:Travel CNY
+  name: "旅行与假期"
+  row: "X_TRAVEL"
+2023-12-31 open Expenses:OpEx:Depreciation CNY
+  name: "设备折旧摊销"
+  row: "X_DEP"
+2023-12-31 open Expenses:OpEx:Fees
+  name: "交易佣金与手续费"
+  row: "X_LIFESTYLE"
+
+; --- 财务与税费 ---
+2023-12-31 open Expenses:Interest:Mortgage CNY
+  name: "房贷利息"
+  row: "X_INTEREST"
+2023-12-31 open Expenses:TaxAndSocial CNY
+  name: "个税与社保"
+  row: "X_TAX"

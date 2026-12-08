@@ -1,0 +1,20 @@
+; 2023-12-31 期初资产负债表快照
+2023-12-31 * "期初余额" "2023 年末初始资产负债快照"
+  Assets:Cash:CMB                 48000.00 CNY
+  Assets:Cash:ICBC                12000.00 CNY
+  Assets:Cash:WeChat               4800.00 CNY
+  Assets:Cash:Alipay               3200.00 CNY
+  Assets:Cash:MoneyMarket        112000.00 CNY
+  Assets:Invest:ShortTerm         95000.00 CNY
+  Assets:Receivables               4200.00 CNY
+  Assets:Broker:CSI300            25000 CSI300 {3.50 CNY, 2023-06-15}
+  Assets:Broker:QQQ                  25 QQQ {390.00 USD, 2023-08-20}
+  Assets:Retirement               88000.00 CNY
+  Assets:Fixed:Property         2200000.00 CNY
+  Assets:Fixed:Equipment          40000.00 CNY
+  Assets:Fixed:AccumDep          -16000.00 CNY
+  Liabilities:CreditCard:CMB     -14800.00 CNY
+  Liabilities:ShortTerm           -3400.00 CNY
+  Liabilities:Mortgage         -1680000.00 CNY
+  Equity:OpeningBalances        -980500.00 CNY
+  Equity:OpeningBalances          -9750.00 USD

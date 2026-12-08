@@ -1,0 +1,32 @@
+; 2026-12 月度明细账本（网页导入与手工记账默认追加到对应月份文件）
+
+2026-12-01 * "星巴克" "美式咖啡"
+  source_id: "wx-202612010001"
+  Expenses:Living:Food               32.00 CNY
+  Liabilities:CreditCard:CMB        -32.00 CNY
+
+2026-12-02 * "Anthropic" "Claude Pro 订阅"
+  source_id: "cmb-202612020001"
+  Expenses:OpEx:Growth              145.00 CNY
+  Liabilities:CreditCard:CMB       -145.00 CNY
+
+2026-12-03 * "盒马鲜生" "生鲜食材采买"
+  source_id: "ali-202612030001"
+  Expenses:Living:Food              186.50 CNY
+  Assets:Cash:Alipay               -186.50 CNY
+
+2026-12-04 * "滴滴出行" "机场通勤"
+  source_id: "wx-202612040001"
+  Expenses:Living:Transport          68.00 CNY
+  Assets:Cash:WeChat                -68.00 CNY
+
+2026-12-05 * "招行" "偿还部分信用卡"
+  Liabilities:CreditCard:CMB        177.00 CNY
+  Assets:Cash:CMB                  -177.00 CNY
+
+; 2026-12-06 对账余额断言（校验截至 2026-12-05 末真实余额）
+2026-12-06 balance Assets:Cash:CMB          32347.60 CNY
+2026-12-06 balance Assets:Cash:ICBC         17000.00 CNY
+2026-12-06 balance Assets:Cash:WeChat       4732.00 CNY
+2026-12-06 balance Assets:Cash:Alipay       3013.50 CNY
+2026-12-06 balance Assets:Cash:MoneyMarket  166500.00 CNY

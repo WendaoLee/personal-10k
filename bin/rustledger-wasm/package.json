@@ -1,0 +1,32 @@
+{
+  "name": "@rustledger/wasm",
+  "type": "module",
+  "collaborators": [
+    "Rustledger Contributors"
+  ],
+  "description": "Beancount WebAssembly bindings for JavaScript/TypeScript",
+  "version": "0.25.0",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rustledger/rustledger"
+  },
+  "files": [
+    "rustledger_wasm_bg.wasm",
+    "rustledger_wasm.js",
+    "rustledger_wasm.d.ts"
+  ],
+  "main": "rustledger_wasm.js",
+  "homepage": "https://rustledger.github.io",
+  "types": "rustledger_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ],
+  "keywords": [
+    "beancount",
+    "accounting",
+    "finance",
+    "double-entry",
+    "ledger"
+  ]
+}

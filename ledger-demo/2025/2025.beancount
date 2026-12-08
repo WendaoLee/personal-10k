@@ -1,0 +1,248 @@
+; 2025 财年示例账本
+
+2025-01-25 * "公司" "2025 年度绩效奖金"
+  Assets:Cash:CMB                 70800.00 CNY
+  Expenses:TaxAndSocial           13200.00 CNY
+  Income:Bonus                   -84000.00 CNY
+
+2025-01-15 * "公司" "2025 Q1 工资及公积金"
+  Assets:Cash:CMB                 68400.00 CNY
+  Assets:Retirement               10800.00 CNY
+  Expenses:TaxAndSocial           18200.00 CNY
+  Income:Salary                  -97400.00 CNY
+
+2025-02-10 * "客户" "2025 Q1 技术咨询收入"
+  Assets:Cash:ICBC                11000.00 CNY
+  Income:Side                    -11000.00 CNY
+
+2025-03-15 * "理财" "2025 Q1 股息与货基利息"
+  Assets:Cash:MoneyMarket         3200.00 CNY
+  Income:Investment:Dividend     -3200.00 CNY
+
+2025-02-10 * "物业" "2025 Q1 居住与水电网"
+  Expenses:Living:Housing         4300.00 CNY
+  Assets:Cash:CMB                -4300.00 CNY
+
+2025-03-15 * "招行信用卡" "2025 Q1 日常消费汇总"
+  Expenses:Living:Food            11400.00 CNY
+  Expenses:Living:Transport       2200.00 CNY
+  Expenses:OpEx:Growth            2800.00 CNY
+  Expenses:OpEx:Lifestyle         7100.00 CNY
+  Liabilities:CreditCard:CMB     -23500.00 CNY
+
+2025-02-10 * "医保与商保" "2025 Q1 医疗与商业保险"
+  Expenses:Living:Health          1500.00 CNY
+  Assets:Cash:CMB                -1500.00 CNY
+
+2025-03-15 * "出行" "2025 Q1 假期旅行"
+  Expenses:OpEx:Travel            6200.00 CNY
+  Liabilities:CreditCard:CMB     -6200.00 CNY
+
+2025-03-28 * "招行" "2025 Q1 信用卡还款"
+  Liabilities:CreditCard:CMB      29700.00 CNY
+  Assets:Cash:CMB                -29700.00 CNY
+
+2025-03-15 * "住房按揭" "2025 Q1 房贷还本付息"
+  Liabilities:Mortgage            12400.00 CNY
+  Expenses:Interest:Mortgage      13200.00 CNY
+  Assets:Cash:CMB                -25600.00 CNY
+
+2025-03-28 * "短债基金" "2025 Q1 申购短期理财"
+  Assets:Invest:ShortTerm         8000.00 CNY
+  Assets:Cash:CMB                -8000.00 CNY
+
+2025-03-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            6000 CSI300 {3.92 CNY}
+  Assets:Cash:CMB                -23520.00 CNY
+
+2025-03-31 * "折旧" "2025 Q1 设备直线法折旧"
+  Expenses:OpEx:Depreciation      3100.00 CNY
+  Assets:Fixed:AccumDep          -3100.00 CNY
+
+2025-04-15 * "公司" "2025 Q2 工资及公积金"
+  Assets:Cash:CMB                 68400.00 CNY
+  Assets:Retirement               10800.00 CNY
+  Expenses:TaxAndSocial           18200.00 CNY
+  Income:Salary                  -97400.00 CNY
+
+2025-05-10 * "客户" "2025 Q2 技术咨询收入"
+  Assets:Cash:ICBC                12500.00 CNY
+  Income:Side                    -12500.00 CNY
+
+2025-06-15 * "理财" "2025 Q2 股息与货基利息"
+  Assets:Cash:MoneyMarket         4800.00 CNY
+  Income:Investment:Dividend     -4800.00 CNY
+
+2025-05-10 * "物业" "2025 Q2 居住与水电网"
+  Expenses:Living:Housing         4200.00 CNY
+  Assets:Cash:CMB                -4200.00 CNY
+
+2025-06-15 * "招行信用卡" "2025 Q2 日常消费汇总"
+  Expenses:Living:Food            11900.00 CNY
+  Expenses:Living:Transport       2300.00 CNY
+  Expenses:OpEx:Growth            3200.00 CNY
+  Expenses:OpEx:Lifestyle         8200.00 CNY
+  Liabilities:CreditCard:CMB     -25600.00 CNY
+
+2025-05-10 * "医保与商保" "2025 Q2 医疗与商业保险"
+  Expenses:Living:Health          1900.00 CNY
+  Assets:Cash:CMB                -1900.00 CNY
+
+2025-06-28 * "招行" "2025 Q2 信用卡还款"
+  Liabilities:CreditCard:CMB      25600.00 CNY
+  Assets:Cash:CMB                -25600.00 CNY
+
+2025-06-15 * "住房按揭" "2025 Q2 房贷还本付息"
+  Liabilities:Mortgage            12600.00 CNY
+  Expenses:Interest:Mortgage      13000.00 CNY
+  Assets:Cash:CMB                -25600.00 CNY
+
+2025-06-28 * "短债基金" "2025 Q2 申购短期理财"
+  Assets:Invest:ShortTerm         7000.00 CNY
+  Assets:Cash:CMB                -7000.00 CNY
+
+2025-06-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            6000 CSI300 {4.02 CNY}
+  Assets:Cash:CMB                -24120.00 CNY
+
+2025-06-30 * "折旧" "2025 Q2 设备直线法折旧"
+  Expenses:OpEx:Depreciation      3100.00 CNY
+  Assets:Fixed:AccumDep          -3100.00 CNY
+
+2025-07-15 * "公司" "2025 Q3 工资及公积金"
+  Assets:Cash:CMB                 71200.00 CNY
+  Assets:Retirement               11400.00 CNY
+  Expenses:TaxAndSocial           19100.00 CNY
+  Income:Salary                  -101700.00 CNY
+
+2025-08-10 * "客户" "2025 Q3 技术咨询收入"
+  Assets:Cash:ICBC                14000.00 CNY
+  Income:Side                    -14000.00 CNY
+
+2025-09-15 * "理财" "2025 Q3 股息与货基利息"
+  Assets:Cash:MoneyMarket         3900.00 CNY
+  Income:Investment:Dividend     -3900.00 CNY
+
+2025-08-10 * "物业" "2025 Q3 居住与水电网"
+  Expenses:Living:Housing         4600.00 CNY
+  Assets:Cash:CMB                -4600.00 CNY
+
+2025-09-15 * "招行信用卡" "2025 Q3 日常消费汇总"
+  Expenses:Living:Food            12200.00 CNY
+  Expenses:Living:Transport       2400.00 CNY
+  Expenses:OpEx:Growth            3100.00 CNY
+  Expenses:OpEx:Lifestyle         7800.00 CNY
+  Liabilities:CreditCard:CMB     -25500.00 CNY
+
+2025-08-10 * "医保与商保" "2025 Q3 医疗与商业保险"
+  Expenses:Living:Health          6100.00 CNY
+  Assets:Cash:CMB                -6100.00 CNY
+
+2025-09-15 * "出行" "2025 Q3 假期旅行"
+  Expenses:OpEx:Travel            14500.00 CNY
+  Liabilities:CreditCard:CMB     -14500.00 CNY
+
+2025-09-28 * "招行" "2025 Q3 信用卡还款"
+  Liabilities:CreditCard:CMB      40000.00 CNY
+  Assets:Cash:CMB                -40000.00 CNY
+
+2025-09-15 * "住房按揭" "2025 Q3 房贷还本付息"
+  Liabilities:Mortgage            12800.00 CNY
+  Expenses:Interest:Mortgage      12800.00 CNY
+  Assets:Cash:CMB                -25600.00 CNY
+
+2025-09-28 * "短债基金" "2025 Q3 申购短期理财"
+  Assets:Invest:ShortTerm         8000.00 CNY
+  Assets:Cash:CMB                -8000.00 CNY
+
+2025-09-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            6000 CSI300 {4.25 CNY}
+  Assets:Cash:CMB                -25500.00 CNY
+
+2025-09-30 * "折旧" "2025 Q3 设备直线法折旧"
+  Expenses:OpEx:Depreciation      3100.00 CNY
+  Assets:Fixed:AccumDep          -3100.00 CNY
+
+2025-10-15 * "公司" "2025 Q4 工资及公积金"
+  Assets:Cash:CMB                 71200.00 CNY
+  Assets:Retirement               11400.00 CNY
+  Expenses:TaxAndSocial           19100.00 CNY
+  Income:Salary                  -101700.00 CNY
+
+2025-11-10 * "客户" "2025 Q4 技术咨询收入"
+  Assets:Cash:ICBC                18500.00 CNY
+  Income:Side                    -18500.00 CNY
+
+2025-11-22 * "理财" "2025 Q4 股息与货基利息"
+  Assets:Cash:MoneyMarket         5600.00 CNY
+  Income:Investment:Dividend     -5600.00 CNY
+
+2025-11-10 * "物业" "2025 Q4 居住与水电网"
+  Expenses:Living:Housing         4400.00 CNY
+  Assets:Cash:CMB                -4400.00 CNY
+
+2025-11-22 * "招行信用卡" "2025 Q4 日常消费汇总"
+  Expenses:Living:Food            12900.00 CNY
+  Expenses:Living:Transport       2500.00 CNY
+  Expenses:OpEx:Growth            3900.00 CNY
+  Expenses:OpEx:Lifestyle         10800.00 CNY
+  Liabilities:CreditCard:CMB     -30100.00 CNY
+
+2025-11-10 * "医保与商保" "2025 Q4 医疗与商业保险"
+  Expenses:Living:Health          1600.00 CNY
+  Assets:Cash:CMB                -1600.00 CNY
+
+2025-11-22 * "出行" "2025 Q4 假期旅行"
+  Expenses:OpEx:Travel            5800.00 CNY
+  Liabilities:CreditCard:CMB     -5800.00 CNY
+
+2025-11-28 * "招行" "2025 Q4 信用卡还款"
+  Liabilities:CreditCard:CMB      33500.00 CNY
+  Assets:Cash:CMB                -33500.00 CNY
+
+2025-11-22 * "住房按揭" "2025 Q4 房贷还本付息"
+  Liabilities:Mortgage            13000.00 CNY
+  Expenses:Interest:Mortgage      12600.00 CNY
+  Assets:Cash:CMB                -25600.00 CNY
+
+2025-11-28 * "短债基金" "2025 Q4 申购短期理财"
+  Assets:Invest:ShortTerm         7000.00 CNY
+  Assets:Cash:CMB                -7000.00 CNY
+
+2025-12-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            6000 CSI300 {4.32 CNY}
+  Assets:Cash:CMB                -25920.00 CNY
+
+2025-11-30 * "折旧" "2025 Q4 设备直线法折旧"
+  Expenses:OpEx:Depreciation      3100.00 CNY
+  Assets:Fixed:AccumDep          -3100.00 CNY
+
+2025-04-18 * "跨境汇款" "购汇转入美股券商"
+  Assets:Broker:CashUSD           3960.00 USD @@ 28591.20 CNY
+  Assets:Cash:CMB                -28591.20 CNY
+
+2025-04-18 * "美股券商" "买入纳指100 ETF (QQQ)"
+  Assets:Broker:QQQ               8 QQQ {495.00 USD}
+  Assets:Broker:CashUSD          -3960.00 USD
+
+2025-11-12 * "华泰证券" "再平衡卖出沪深300 ETF"
+  Assets:Broker:CSI300           -5000 CSI300 {3.50 CNY}
+  Assets:Cash:CMB                 22085.00 CNY
+  Expenses:OpEx:Fees              15.00 CNY
+  Income:Investment:Realized     -4600.00 CNY
+
+2025-09-22 * "设备购置" "4K 显示器与办公椅"
+  Assets:Fixed:Equipment          9600.00 CNY
+  Assets:Cash:CMB                -9600.00 CNY
+
+2025-11-26 * "差旅" "2025 收到报销回款"
+  Assets:Cash:CMB                 1600.00 CNY
+  Assets:Receivables             -1600.00 CNY
+
+2025-11-27 * "税务" "2025 结清应付税费"
+  Liabilities:ShortTerm           600.00 CNY
+  Assets:Cash:CMB                -600.00 CNY
+
+2025-11-29 * "资金归集" "工行副业款转入招行主卡"
+  Assets:Cash:CMB                 55000.00 CNY
+  Assets:Cash:ICBC               -55000.00 CNY

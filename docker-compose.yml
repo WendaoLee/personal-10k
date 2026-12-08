@@ -1,0 +1,18 @@
+services:
+  personal-10k:
+    build: .
+    container_name: personal-10k
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4318:4318"
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "4318"
+      P10K_REQUIRE_AUTH: "1"
+      P10K_DATA_DIR: "/app/data"
+    volumes:
+      - ./ledger:/app/ledger
+      - ./data:/app/data
+      - ./rules:/app/rules

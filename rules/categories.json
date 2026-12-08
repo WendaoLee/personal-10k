@@ -1,0 +1,33 @@
+{
+  "defaultExpense": "Expenses:OpEx:Lifestyle",
+  "defaultIncome": "Income:Side",
+  "paymentAliases": {
+    "招商银行信用卡": "Liabilities:CreditCard:CMB",
+    "招行信用卡": "Liabilities:CreditCard:CMB",
+    "朝朝宝": "Assets:Cash:CMB:ZhaoZhaoBao",
+    "招商银行": "Assets:Cash:CMB",
+    "招行储蓄卡": "Assets:Cash:CMB",
+    "建设银行": "Assets:Cash:CCB",
+    "农业银行": "Assets:Cash:ABC",
+    "零钱通": "Assets:Cash:WeChatMMF",
+    "零钱": "Assets:Cash:WeChat",
+    "余额宝": "Assets:Cash:YuEBao",
+    "账户余额": "Assets:Cash:Alipay",
+    "美团月付": "Liabilities:ShortTerm:Meituan",
+    "花呗": "Liabilities:ShortTerm:Meituan"
+  },
+  "rules": [
+    { "keywords": ["星巴克", "瑞幸", "Manner", "美团外卖", "饿了么", "盒马", "山姆", "叮咚", "肯德基", "麦当劳", "海底捞", "餐厅", "拉面", "咖啡", "超市", "便利店", "菜场", "霸王茶姬", "喜茶"], "account": "Expenses:Living:Food" },
+    { "keywords": ["物业", "水费", "电费", "燃气", "国家电网", "宽带", "电信", "联通", "移动", "房租", "自如", "话费"], "account": "Expenses:Living:Housing" },
+    { "keywords": ["滴滴", "高德打车", "地铁", "公交", "铁路12306", "中石化", "中石油", "充电", "停车", "ETC", "哈啰", "青桔"], "account": "Expenses:Living:Transport" },
+    { "keywords": ["医院", "药房", "体检", "牙科", "保险", "平安", "医保"], "account": "Expenses:Living:Health" },
+    { "keywords": ["OpenAI", "Claude", "Anthropic", "Cursor", "GitHub", "Apple iCloud", "极客时间", "得到", "Kindle", "多抓鱼", "京东图书", "当当", "Notion", "ChatGPT"], "account": "Expenses:OpEx:Growth" },
+    { "keywords": ["携程", "去哪儿", "飞猪", "Airbnb", "酒店", "航空", "民宿", "机票", "景区"], "account": "Expenses:OpEx:Travel" },
+    { "keywords": ["电影", "大麦", "Steam", "Switch", "优衣库", "Nike", "Apple Store", "京东", "淘宝", "天猫", "拼多多", "健身"], "account": "Expenses:OpEx:Lifestyle" },
+    { "keywords": ["工资", "薪金", "薪酬", "代发"], "account": "Income:Salary" },
+    { "keywords": ["年终奖", "奖金", "绩效"], "account": "Income:Bonus" },
+    { "keywords": ["咨询", "稿费", "技术服务"], "account": "Income:Side" },
+    { "keywords": ["分红", "股息", "结息", "利息", "收益发放", "逆回购"], "account": "Income:Investment:Dividend" }
+  ],
+  "dedupeWindowDays": 2
+}

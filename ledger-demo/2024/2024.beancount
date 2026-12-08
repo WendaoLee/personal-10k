@@ -1,0 +1,242 @@
+; 2024 财年示例账本
+
+2024-01-25 * "公司" "2024 年度绩效奖金"
+  Assets:Cash:CMB                 57800.00 CNY
+  Expenses:TaxAndSocial           10200.00 CNY
+  Income:Bonus                   -68000.00 CNY
+
+2024-01-15 * "公司" "2024 Q1 工资及公积金"
+  Assets:Cash:CMB                 61900.00 CNY
+  Assets:Retirement               9600.00 CNY
+  Expenses:TaxAndSocial           15800.00 CNY
+  Income:Salary                  -87300.00 CNY
+
+2024-02-10 * "客户" "2024 Q1 技术咨询收入"
+  Assets:Cash:ICBC                6000.00 CNY
+  Income:Side                    -6000.00 CNY
+
+2024-03-15 * "理财" "2024 Q1 股息与货基利息"
+  Assets:Cash:MoneyMarket         2100.00 CNY
+  Income:Investment:Dividend     -2100.00 CNY
+
+2024-02-10 * "物业" "2024 Q1 居住与水电网"
+  Expenses:Living:Housing         4200.00 CNY
+  Assets:Cash:CMB                -4200.00 CNY
+
+2024-03-15 * "招行信用卡" "2024 Q1 日常消费汇总"
+  Expenses:Living:Food            10800.00 CNY
+  Expenses:Living:Transport       2100.00 CNY
+  Expenses:OpEx:Growth            1900.00 CNY
+  Expenses:OpEx:Lifestyle         6200.00 CNY
+  Liabilities:CreditCard:CMB     -21000.00 CNY
+
+2024-02-10 * "医保与商保" "2024 Q1 医疗与商业保险"
+  Expenses:Living:Health          1800.00 CNY
+  Assets:Cash:CMB                -1800.00 CNY
+
+2024-03-15 * "出行" "2024 Q1 假期旅行"
+  Expenses:OpEx:Travel            4500.00 CNY
+  Liabilities:CreditCard:CMB     -4500.00 CNY
+
+2024-03-28 * "招行" "2024 Q1 信用卡还款"
+  Liabilities:CreditCard:CMB      25500.00 CNY
+  Assets:Cash:CMB                -25500.00 CNY
+
+2024-03-15 * "住房按揭" "2024 Q1 房贷还本付息"
+  Liabilities:Mortgage            11200.00 CNY
+  Expenses:Interest:Mortgage      14800.00 CNY
+  Assets:Cash:CMB                -26000.00 CNY
+
+2024-03-28 * "短债基金" "2024 Q1 申购短期理财"
+  Assets:Invest:ShortTerm         5000.00 CNY
+  Assets:Cash:CMB                -5000.00 CNY
+
+2024-03-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            5000 CSI300 {3.60 CNY}
+  Assets:Cash:CMB                -18000.00 CNY
+
+2024-03-31 * "折旧" "2024 Q1 设备直线法折旧"
+  Expenses:OpEx:Depreciation      2400.00 CNY
+  Assets:Fixed:AccumDep          -2400.00 CNY
+
+2024-04-15 * "公司" "2024 Q2 工资及公积金"
+  Assets:Cash:CMB                 61900.00 CNY
+  Assets:Retirement               9600.00 CNY
+  Expenses:TaxAndSocial           15800.00 CNY
+  Income:Salary                  -87300.00 CNY
+
+2024-05-10 * "客户" "2024 Q2 技术咨询收入"
+  Assets:Cash:ICBC                9500.00 CNY
+  Income:Side                    -9500.00 CNY
+
+2024-06-15 * "理财" "2024 Q2 股息与货基利息"
+  Assets:Cash:MoneyMarket         3400.00 CNY
+  Income:Investment:Dividend     -3400.00 CNY
+
+2024-05-10 * "物业" "2024 Q2 居住与水电网"
+  Expenses:Living:Housing         4100.00 CNY
+  Assets:Cash:CMB                -4100.00 CNY
+
+2024-06-15 * "招行信用卡" "2024 Q2 日常消费汇总"
+  Expenses:Living:Food            11200.00 CNY
+  Expenses:Living:Transport       2200.00 CNY
+  Expenses:OpEx:Growth            2400.00 CNY
+  Expenses:OpEx:Lifestyle         7400.00 CNY
+  Liabilities:CreditCard:CMB     -23200.00 CNY
+
+2024-05-10 * "医保与商保" "2024 Q2 医疗与商业保险"
+  Expenses:Living:Health          1200.00 CNY
+  Assets:Cash:CMB                -1200.00 CNY
+
+2024-06-28 * "招行" "2024 Q2 信用卡还款"
+  Liabilities:CreditCard:CMB      23200.00 CNY
+  Assets:Cash:CMB                -23200.00 CNY
+
+2024-06-15 * "住房按揭" "2024 Q2 房贷还本付息"
+  Liabilities:Mortgage            11400.00 CNY
+  Expenses:Interest:Mortgage      14600.00 CNY
+  Assets:Cash:CMB                -26000.00 CNY
+
+2024-06-28 * "短债基金" "2024 Q2 申购短期理财"
+  Assets:Invest:ShortTerm         4000.00 CNY
+  Assets:Cash:CMB                -4000.00 CNY
+
+2024-06-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            5000 CSI300 {3.55 CNY}
+  Assets:Cash:CMB                -17750.00 CNY
+
+2024-06-30 * "折旧" "2024 Q2 设备直线法折旧"
+  Expenses:OpEx:Depreciation      2400.00 CNY
+  Assets:Fixed:AccumDep          -2400.00 CNY
+
+2024-07-15 * "公司" "2024 Q3 工资及公积金"
+  Assets:Cash:CMB                 63500.00 CNY
+  Assets:Retirement               10200.00 CNY
+  Expenses:TaxAndSocial           16400.00 CNY
+  Income:Salary                  -90100.00 CNY
+
+2024-08-10 * "客户" "2024 Q3 技术咨询收入"
+  Assets:Cash:ICBC                8000.00 CNY
+  Income:Side                    -8000.00 CNY
+
+2024-09-15 * "理财" "2024 Q3 股息与货基利息"
+  Assets:Cash:MoneyMarket         2600.00 CNY
+  Income:Investment:Dividend     -2600.00 CNY
+
+2024-08-10 * "物业" "2024 Q3 居住与水电网"
+  Expenses:Living:Housing         4500.00 CNY
+  Assets:Cash:CMB                -4500.00 CNY
+
+2024-09-15 * "招行信用卡" "2024 Q3 日常消费汇总"
+  Expenses:Living:Food            11600.00 CNY
+  Expenses:Living:Transport       2300.00 CNY
+  Expenses:OpEx:Growth            2100.00 CNY
+  Expenses:OpEx:Lifestyle         6800.00 CNY
+  Liabilities:CreditCard:CMB     -22800.00 CNY
+
+2024-08-10 * "医保与商保" "2024 Q3 医疗与商业保险"
+  Expenses:Living:Health          5600.00 CNY
+  Assets:Cash:CMB                -5600.00 CNY
+
+2024-09-15 * "出行" "2024 Q3 假期旅行"
+  Expenses:OpEx:Travel            11800.00 CNY
+  Liabilities:CreditCard:CMB     -11800.00 CNY
+
+2024-09-28 * "招行" "2024 Q3 信用卡还款"
+  Liabilities:CreditCard:CMB      34600.00 CNY
+  Assets:Cash:CMB                -34600.00 CNY
+
+2024-09-15 * "住房按揭" "2024 Q3 房贷还本付息"
+  Liabilities:Mortgage            11600.00 CNY
+  Expenses:Interest:Mortgage      14400.00 CNY
+  Assets:Cash:CMB                -26000.00 CNY
+
+2024-09-28 * "短债基金" "2024 Q3 申购短期理财"
+  Assets:Invest:ShortTerm         4000.00 CNY
+  Assets:Cash:CMB                -4000.00 CNY
+
+2024-09-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            4000 CSI300 {3.90 CNY}
+  Assets:Cash:CMB                -15600.00 CNY
+
+2024-09-30 * "折旧" "2024 Q3 设备直线法折旧"
+  Expenses:OpEx:Depreciation      2400.00 CNY
+  Assets:Fixed:AccumDep          -2400.00 CNY
+
+2024-10-15 * "公司" "2024 Q4 工资及公积金"
+  Assets:Cash:CMB                 63500.00 CNY
+  Assets:Retirement               10200.00 CNY
+  Expenses:TaxAndSocial           16400.00 CNY
+  Income:Salary                  -90100.00 CNY
+
+2024-11-10 * "客户" "2024 Q4 技术咨询收入"
+  Assets:Cash:ICBC                12500.00 CNY
+  Income:Side                    -12500.00 CNY
+
+2024-11-22 * "理财" "2024 Q4 股息与货基利息"
+  Assets:Cash:MoneyMarket         3900.00 CNY
+  Income:Investment:Dividend     -3900.00 CNY
+
+2024-11-10 * "物业" "2024 Q4 居住与水电网"
+  Expenses:Living:Housing         4300.00 CNY
+  Assets:Cash:CMB                -4300.00 CNY
+
+2024-11-22 * "招行信用卡" "2024 Q4 日常消费汇总"
+  Expenses:Living:Food            12100.00 CNY
+  Expenses:Living:Transport       2400.00 CNY
+  Expenses:OpEx:Growth            2800.00 CNY
+  Expenses:OpEx:Lifestyle         9600.00 CNY
+  Liabilities:CreditCard:CMB     -26900.00 CNY
+
+2024-11-10 * "医保与商保" "2024 Q4 医疗与商业保险"
+  Expenses:Living:Health          1400.00 CNY
+  Assets:Cash:CMB                -1400.00 CNY
+
+2024-11-22 * "出行" "2024 Q4 假期旅行"
+  Expenses:OpEx:Travel            3200.00 CNY
+  Liabilities:CreditCard:CMB     -3200.00 CNY
+
+2024-11-28 * "招行" "2024 Q4 信用卡还款"
+  Liabilities:CreditCard:CMB      28300.00 CNY
+  Assets:Cash:CMB                -28300.00 CNY
+
+2024-11-22 * "住房按揭" "2024 Q4 房贷还本付息"
+  Liabilities:Mortgage            11800.00 CNY
+  Expenses:Interest:Mortgage      14200.00 CNY
+  Assets:Cash:CMB                -26000.00 CNY
+
+2024-11-28 * "短债基金" "2024 Q4 申购短期理财"
+  Assets:Invest:ShortTerm         5000.00 CNY
+  Assets:Cash:CMB                -5000.00 CNY
+
+2024-12-15 * "华泰证券" "定投沪深300 ETF"
+  Assets:Broker:CSI300            4000 CSI300 {3.95 CNY}
+  Assets:Cash:CMB                -15800.00 CNY
+
+2024-11-30 * "折旧" "2024 Q4 设备直线法折旧"
+  Expenses:OpEx:Depreciation      2400.00 CNY
+  Assets:Fixed:AccumDep          -2400.00 CNY
+
+2024-05-20 * "跨境汇款" "购汇转入美股券商"
+  Assets:Broker:CashUSD           2260.00 USD @@ 16362.40 CNY
+  Assets:Cash:CMB                -16362.40 CNY
+
+2024-05-20 * "美股券商" "买入纳指100 ETF (QQQ)"
+  Assets:Broker:QQQ               5 QQQ {452.00 USD}
+  Assets:Broker:CashUSD          -2260.00 USD
+
+2024-05-18 * "设备购置" "MacBook Pro 工作站"
+  Assets:Fixed:Equipment          14800.00 CNY
+  Assets:Cash:CMB                -14800.00 CNY
+
+2024-11-26 * "差旅" "2024 差旅垫付待报销"
+  Assets:Receivables              1200.00 CNY
+  Assets:Cash:CMB                -1200.00 CNY
+
+2024-11-27 * "税务" "2024 计提待缴咨询税费"
+  Expenses:TaxAndSocial           400.00 CNY
+  Liabilities:ShortTerm          -400.00 CNY
+
+2024-11-29 * "资金归集" "工行副业款转入招行主卡"
+  Assets:Cash:CMB                 30000.00 CNY
+  Assets:Cash:ICBC               -30000.00 CNY

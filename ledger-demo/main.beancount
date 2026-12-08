@@ -1,0 +1,11 @@
+option "title" "个人财务报告 · 示例账本"
+option "operating_currency" "CNY"
+option "booking_method" "FIFO"
+
+include "accounts.beancount"
+include "opening.beancount"
+include "prices.beancount"
+include "2024/2024.beancount"
+include "2025/2025.beancount"
+include "2026/2026.beancount"
+include "2026/2026-12.beancount"

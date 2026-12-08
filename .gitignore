@@ -1,0 +1,27 @@
+# 个人真实账本、原始账单与服务端鉴权状态（隐私保护，绝不提交到任何仓库）
+/ledger/
+/data/
+/.env
+/imports/*.csv
+/imports/*.CSV
+/imports/*.xlsx
+/imports/*.xls
+!/imports/.gitkeep
+
+# 运行缓存
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+
+# Android 构建产物与本地签名密钥（签名密钥仅存于 GitHub Actions Secrets）
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/.idea/
+/android/*.jks
+/android/*.keystore
+/android/app/*.jks
+/android/app/*.keystore
+/android/captures/

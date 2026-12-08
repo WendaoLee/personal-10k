@@ -1,0 +1,57 @@
+; 历史行情与汇率（用于按期末公允价值计算资产负债表与未实现浮盈 OCI）
+
+; 2023 年末
+2023-12-31 price USD      7.10 CNY
+2023-12-31 price CSI300   3.62 CNY
+2023-12-31 price QQQ    409.50 USD
+
+; 2024 年各季末
+2024-03-31 price USD      7.22 CNY
+2024-03-31 price CSI300   3.66 CNY
+2024-03-31 price QQQ    444.00 USD
+
+2024-06-30 price USD      7.26 CNY
+2024-06-30 price CSI300   3.54 CNY
+2024-06-30 price QQQ    479.00 USD
+
+2024-09-30 price USD      7.02 CNY
+2024-09-30 price CSI300   4.02 CNY
+2024-09-30 price QQQ    488.00 USD
+
+2024-12-31 price USD      7.30 CNY
+2024-12-31 price CSI300   3.96 CNY
+2024-12-31 price QQQ    511.20 USD
+
+; 2025 年各季末
+2025-03-31 price USD      7.26 CNY
+2025-03-31 price CSI300   3.90 CNY
+2025-03-31 price QQQ    482.00 USD
+
+2025-06-30 price USD      7.18 CNY
+2025-06-30 price CSI300   4.05 CNY
+2025-06-30 price QQQ    538.00 USD
+
+2025-09-30 price USD      7.14 CNY
+2025-09-30 price CSI300   4.28 CNY
+2025-09-30 price QQQ    564.00 USD
+
+2025-12-31 price USD      7.16 CNY
+2025-12-31 price CSI300   4.36 CNY
+2025-12-31 price QQQ    592.00 USD
+
+; 2026 年各季末
+2026-03-31 price USD      7.18 CNY
+2026-03-31 price CSI300   4.48 CNY
+2026-03-31 price QQQ    618.00 USD
+
+2026-06-30 price USD      7.15 CNY
+2026-06-30 price CSI300   4.55 CNY
+2026-06-30 price QQQ    636.00 USD
+
+2026-09-30 price USD      7.12 CNY
+2026-09-30 price CSI300   4.46 CNY
+2026-09-30 price QQQ    628.00 USD
+
+2026-12-06 price USD      7.18 CNY
+2026-12-06 price CSI300   4.74 CNY
+2026-12-06 price QQQ    672.50 USD
