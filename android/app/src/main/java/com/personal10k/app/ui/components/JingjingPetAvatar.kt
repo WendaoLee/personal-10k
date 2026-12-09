@@ -1,12 +1,7 @@
 package com.personal10k.app.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -21,31 +16,39 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.personal10k.app.R
 import kotlinx.coroutines.delay
 
 enum class JingjingState {
     IDLE,
+    THINKING,
     WORKING,
     NEED_INPUT,
     READY,
-    BLOCKED
+    BLOCKED,
+    RICH
 }
 
+private const val SHEET_COLS = 6
+private const val SHEET_ROWS = 4
+private const val SHEET_FRAMES = SHEET_COLS * SHEET_ROWS
+
 /**
- * Animated Jingjing companion widget inspired by Muse & dsh-whale-pet (CC BY 4.0).
- * - IDLE: gentle breathing + natural blink + sleepy/asleep after inactivity; tap to wave.
- * - WORKING: animated laptop work loop while thinking / calling tools / transcribing / OCR.
- * - NEED_INPUT: expectant pose while listening to voice or waiting for draft confirmation.
- * - READY: joyful celebratory bounce after finishing a reply or committing entries.
- * - BLOCKED: pouty blocked pose when API key is missing or an error occurs.
+ * Animated maid-outfit Jingjing companion powered by 6x4 transparent WebP sprite sheets
+ * derived from PC2005-cloud/dsh-pet (MIT License).
  */
 @Composable
 fun JingjingPetAvatar(
@@ -56,148 +59,137 @@ fun JingjingPetAvatar(
     onTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var frameRes by remember { mutableIntStateOf(R.drawable.jingjing_idle_awake) }
+
+    var activeSheetRes by remember { mutableIntStateOf(R.drawable.pet_maid_idle) }
+    var frameIndex by remember { mutableIntStateOf(0) }
     var pokeNonce by remember { mutableIntStateOf(0) }
-    var isAsleep by remember { mutableStateOf(false) }
+    var isWaving by remember { mutableStateOf(false) }
 
     LaunchedEffect(state, pokeNonce) {
         when (state) {
-            JingjingState.WORKING -> {
-                isAsleep = false
-                val frames = intArrayOf(
-                    R.drawable.jingjing_work_0,
-                    R.drawable.jingjing_work_1,
-                    R.drawable.jingjing_work_2,
-                    R.drawable.jingjing_work_3
-                )
+            JingjingState.THINKING -> {
+                isWaving = false
+                activeSheetRes = R.drawable.pet_maid_think
                 var idx = 0
                 while (true) {
-                    frameRes = frames[idx % frames.size]
+                    frameIndex = idx % SHEET_FRAMES
                     idx++
-                    delay(210L)
+                    delay(145L)
+                }
+            }
+
+            JingjingState.WORKING -> {
+                isWaving = false
+                activeSheetRes = R.drawable.pet_maid_busy
+                var idx = 0
+                while (true) {
+                    frameIndex = idx % SHEET_FRAMES
+                    idx++
+                    delay(130L)
                 }
             }
 
             JingjingState.NEED_INPUT -> {
-                isAsleep = false
-                frameRes = R.drawable.jingjing_need_input
+                isWaving = false
+                activeSheetRes = R.drawable.pet_maid_wait
+                var idx = 0
+                while (true) {
+                    frameIndex = idx % SHEET_FRAMES
+                    idx++
+                    delay(150L)
+                }
             }
 
             JingjingState.READY -> {
-                isAsleep = false
-                val frames = intArrayOf(
-                    R.drawable.jingjing_ready_0,
-                    R.drawable.jingjing_ready_1,
-                    R.drawable.jingjing_ready_2,
-                    R.drawable.jingjing_ready_1
-                )
+                isWaving = false
+                activeSheetRes = R.drawable.pet_maid_ready
                 var idx = 0
                 while (true) {
-                    frameRes = frames[idx % frames.size]
+                    frameIndex = idx % SHEET_FRAMES
                     idx++
-                    delay(220L)
+                    delay(115L)
                 }
             }
 
             JingjingState.BLOCKED -> {
-                isAsleep = false
-                frameRes = R.drawable.jingjing_blocked
+                isWaving = false
+                activeSheetRes = R.drawable.pet_maid_blocked
+                var idx = 0
+                while (true) {
+                    frameIndex = idx % SHEET_FRAMES
+                    idx++
+                    delay(150L)
+                }
+            }
+
+            JingjingState.RICH -> {
+                isWaving = false
+                activeSheetRes = R.drawable.pet_maid_rich
+                var idx = 0
+                while (true) {
+                    frameIndex = idx % SHEET_FRAMES
+                    idx++
+                    delay(145L)
+                }
             }
 
             JingjingState.IDLE -> {
                 if (pokeNonce > 0) {
-                    if (isAsleep) {
-                        frameRes = R.drawable.jingjing_idle_startle
-                        delay(280L)
+                    isWaving = true
+                    activeSheetRes = R.drawable.pet_maid_wave
+                    for (f in 0 until SHEET_FRAMES) {
+                        frameIndex = f
+                        delay(110L)
                     }
-                    isAsleep = false
-                    val waveFrames = intArrayOf(
-                        R.drawable.jingjing_idle_wave_0,
-                        R.drawable.jingjing_idle_wave_1,
-                        R.drawable.jingjing_idle_wave_0,
-                        R.drawable.jingjing_idle_wave_1
-                    )
-                    for (wf in waveFrames) {
-                        frameRes = wf
-                        delay(240L)
-                    }
+                    isWaving = false
                 }
-                isAsleep = false
-                frameRes = R.drawable.jingjing_idle_awake
+
+                // Gentle breathing & blinking ping-pong loop, then nap after 45s idle
+                activeSheetRes = R.drawable.pet_maid_idle
                 var elapsedMs = 0L
-                val sleepThresholdMs = 45_000L
+                val sleepAfterMs = 45_000L
+                var step = 0
+                val cycle = (0 until SHEET_FRAMES).toList() + (SHEET_FRAMES - 2 downTo 1).toList()
+                while (elapsedMs < sleepAfterMs) {
+                    frameIndex = cycle[step % cycle.size]
+                    step++
+                    delay(165L)
+                    elapsedMs += 165L
+                }
+
+                activeSheetRes = R.drawable.pet_maid_sleep
+                var sleepStep = 0
                 while (true) {
-                    if (elapsedMs >= sleepThresholdMs) {
-                        frameRes = R.drawable.jingjing_idle_drowsy
-                        delay(1800L)
-                        isAsleep = true
-                        frameRes = R.drawable.jingjing_idle_sleep
-                        while (true) {
-                            delay(5000L)
-                        }
-                    }
-                    val waitMs = if ((elapsedMs / 1000L) % 2L == 0L) 3400L else 4600L
-                    delay(waitMs)
-                    elapsedMs += waitMs
-                    frameRes = R.drawable.jingjing_idle_blink
-                    delay(145L)
-                    elapsedMs += 145L
-                    frameRes = R.drawable.jingjing_idle_awake
+                    frameIndex = cycle[sleepStep % cycle.size]
+                    sleepStep++
+                    delay(175L)
                 }
             }
         }
     }
 
-    val infinite = rememberInfiniteTransition(label = "jingjingMotion")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (state) {
-                    JingjingState.WORKING -> 640
-                    JingjingState.READY -> 520
-                    JingjingState.NEED_INPUT -> 1400
-                    JingjingState.BLOCKED -> 2200
-                    JingjingState.IDLE -> 2400
-                },
-                easing = FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "petBreath"
-    )
-
-    val dy = when (state) {
-        JingjingState.READY -> -5f * phase
-        JingjingState.WORKING -> -1.6f * phase
-        JingjingState.NEED_INPUT -> -2.4f * phase
-        JingjingState.IDLE -> -1.4f * phase
-        JingjingState.BLOCKED -> 0.8f * phase
-    }
-    val scaleY = when (state) {
-        JingjingState.IDLE -> 1f + 0.018f * phase
-        JingjingState.READY -> 1f + 0.03f * phase
-        else -> 1f
-    }
-    val rot = when (state) {
-        JingjingState.NEED_INPUT -> -2.2f + 4.4f * phase
-        JingjingState.WORKING -> -1.0f + 2.0f * phase
-        else -> 0f
+    val sheetBitmap: ImageBitmap? = remember(activeSheetRes) {
+        runCatching {
+            val opts = BitmapFactory.Options().apply { inScaled = false }
+            BitmapFactory.decodeResource(context.resources, activeSheetRes, opts)?.asImageBitmap()
+        }.getOrNull()
     }
 
     Box(
         modifier = modifier
             .size(size)
+            .semantics { this.contentDescription = contentDescription }
             .then(
                 if (interactive) {
                     Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null
+                        indication = null,
+                        role = Role.Button
                     ) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (state == JingjingState.IDLE) {
+                        if (state == JingjingState.IDLE && !isWaving) {
                             pokeNonce += 1
                         }
                         onTap?.invoke()
@@ -206,17 +198,25 @@ fun JingjingPetAvatar(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = frameRes),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationY = dy
-                    this.scaleY = scaleY
-                    rotationZ = rot
-                }
-        )
+        if (sheetBitmap != null) {
+            val cellW = sheetBitmap.width / SHEET_COLS
+            val cellH = sheetBitmap.height / SHEET_ROWS
+            val clamped = frameIndex.coerceIn(0, SHEET_FRAMES - 1)
+            val col = clamped % SHEET_COLS
+            val row = clamped / SHEET_COLS
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val dstW = this.size.width.toInt().coerceAtLeast(1)
+                val dstH = this.size.height.toInt().coerceAtLeast(1)
+                drawImage(
+                    image = sheetBitmap,
+                    srcOffset = IntOffset(col * cellW, row * cellH),
+                    srcSize = IntSize(cellW, cellH),
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(dstW, dstH),
+                    filterQuality = FilterQuality.High
+                )
+            }
+        }
     }
 }

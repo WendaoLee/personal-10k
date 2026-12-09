@@ -118,6 +118,7 @@ fun AiSettingsScreen(
         apiKey.isBlank() -> JingjingState.BLOCKED
         balance != null && !balance.isAvailable -> JingjingState.BLOCKED
         testResult?.startsWith("连接成功") == true -> JingjingState.READY
+        balance != null && balance.isAvailable -> JingjingState.RICH
         else -> JingjingState.IDLE
     }
 

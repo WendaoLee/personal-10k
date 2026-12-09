@@ -255,7 +255,9 @@ fun AiChatScreen(
     }
     val petState = when {
         !aiConfig.isConfigured -> JingjingState.BLOCKED
-        isSending || isOcringDoc || isTranscribingVoice || distillingSessionId != null -> JingjingState.WORKING
+        isOcringDoc || isTranscribingVoice || distillingSessionId != null -> JingjingState.WORKING
+        isSending && useReasoner -> JingjingState.THINKING
+        isSending -> JingjingState.WORKING
         isRecordingVoice -> JingjingState.NEED_INPUT
         isCelebrating -> JingjingState.READY
         messages.lastOrNull()?.isError == true -> JingjingState.BLOCKED
