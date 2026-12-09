@@ -227,16 +227,9 @@ fun BriefScreen(
                     }
                 }
 
-                Text("结算与冻结历史账期", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
+                Text("结算冻结", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
 
                 AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
-                    Text(
-                        text = "冻结后会锁定截止日及之前的流水并生成余额快照，防止误改历史账目。",
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        color = palette.ink2
-                    )
-                    Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -401,24 +394,26 @@ fun BriefScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = t("净资产 · 股东权益", "当前净身家"),
+                                text = t("净资产", "净身家"),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.ink2
                             )
                             val balanced = snapshot.valid && snapshot.maxDiff == 0.0
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background((if (balanced) palette.positive else palette.warn).copy(alpha = 0.12f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (balanced) "已平账" else "有差额",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (balanced) palette.positive else palette.warn
-                                )
+                            if (!balanced) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.warn.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "有差额",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.warn
+                                    )
+                                }
                             }
                         }
 
@@ -494,8 +489,8 @@ fun BriefScreen(
                 item(key = "mode_switch") {
                     AppleSegmentedBar(
                         items = listOf(
-                            "10K" to t("五张财报 (10-K)", "收支与家底表"),
-                            "ACCOUNTS" to t("资产负债明细", "各账户余额")
+                            "10K" to t("Form 10-K", "账单报表"),
+                            "ACCOUNTS" to t("账户明细", "账户余额")
                         ),
                         selectedKey = overviewMode,
                         onSelect = { overviewMode = it }

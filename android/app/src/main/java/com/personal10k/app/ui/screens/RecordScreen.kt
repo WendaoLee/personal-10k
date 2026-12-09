@@ -82,7 +82,6 @@ private data class TxTypeSpec(
     val code: String,
     val stdLabel: String,
     val plainLabel: String,
-    val desc: String = "",
     val icon: ImageVector = Icons.Rounded.Receipt,
     val badgeColor: Color = Color(0xFF007AFF),
     val needsCategory: Boolean = true,
@@ -97,11 +96,11 @@ private val PRIMARY_TYPES = listOf(
 )
 
 private val MORE_TYPES = listOf(
-    TxTypeSpec("debt_repay", "偿还负债", "还债", "还信用卡、分期或个人借款", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
-    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", "先替公司或他人垫付，后续收回", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
-    TxTypeSpec("reimburse_get", "应收回款", "报销回款", "收到此前垫付的报销款项", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
-    TxTypeSpec("mtm_stock", "股票市值重估", "股票市值更新", "按当前持仓总市值自动算浮盈亏", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = true, needsPayAccount = false, allowNegative = true),
-    TxTypeSpec("mtm_ins", "保单市值重估", "保单估值更新", "按当前现金价值更新保单浮盈亏", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = true, needsPayAccount = false, allowNegative = true)
+    TxTypeSpec("debt_repay", "偿还负债", "还债", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
+    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
+    TxTypeSpec("reimburse_get", "应收回款", "报销回款", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
+    TxTypeSpec("mtm_stock", "股票市值重估", "股票市值更新", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = true, needsPayAccount = false, allowNegative = true),
+    TxTypeSpec("mtm_ins", "保单市值重估", "保单估值更新", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = true, needsPayAccount = false, allowNegative = true)
 )
 
 private data class PickerAccount(
@@ -318,23 +317,13 @@ fun RecordScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             AppleIconBadge(spec.icon, spec.badgeColor, size = 34.dp, cornerRadius = 9.dp)
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = if (plainTerm) spec.plainLabel else spec.stdLabel,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.ink
-                                )
-                                if (spec.desc.isNotBlank()) {
-                                    Text(
-                                        text = spec.desc,
-                                        fontSize = 12.sp,
-                                        color = palette.ink3,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                            Text(
+                                text = if (plainTerm) spec.plainLabel else spec.stdLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f)
+                            )
                             if (selectedType.code == spec.code) {
                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                             }

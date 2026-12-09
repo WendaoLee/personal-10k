@@ -104,18 +104,11 @@ fun PairingScreen(
             style = MaterialTheme.typography.headlineSmall,
             color = palette.ink
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "连接你的个人账本服务器后即可开始；绑定后登录凭证仅加密保存在本机，离线也能正常记账与查账。",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.ink2,
-            textAlign = TextAlign.Center
-        )
 
         Spacer(Modifier.height(24.dp))
 
         AppleSegmentedBar(
-            items = listOf("QR" to "扫码绑定（推荐）", "PWD" to "服务器 + 密码"),
+            items = listOf("QR" to "扫码绑定", "PWD" to "密码登录"),
             selectedKey = tab,
             onSelect = { tab = it; onClearError() }
         )
@@ -125,7 +118,7 @@ fun PairingScreen(
         AppleCard(cornerRadius = 22.dp, padding = 20.dp) {
             if (tab == "QR") {
                 Text(
-                    text = "在电脑浏览器打开个人财务报告，点击右上角菜单「手机配对 (Android)」，扫描一次性二维码即可完成设备认证。",
+                    text = "扫描网页端右上角「手机配对」二维码",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.ink2
                 )

@@ -555,28 +555,28 @@ fun AiChatScreen(
                         ) {
                             StarterRow(
                                 icon = Icons.Rounded.PhotoLibrary,
-                                text = "选账单截图，自动识别记账",
+                                text = "账单截图记账",
                                 fill = softFill
                             ) {
                                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }
                             StarterRow(
                                 icon = Icons.Rounded.MicNone,
-                                text = "按住说话，口述一笔记账",
+                                text = "语音口述记账",
                                 fill = softFill
                             ) {
                                 if (!isVoiceMode) toggleVoiceMode()
                             }
                             StarterRow(
                                 icon = Icons.Rounded.Description,
-                                text = "导入 PDF 账单或保单解析",
+                                text = "PDF 账单解析",
                                 fill = softFill
                             ) {
                                 docPicker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
                             }
                             StarterRow(
                                 icon = Icons.Rounded.Language,
-                                text = "梳理当前资产负债与本月收支",
+                                text = "分析资产与收支",
                                 fill = softFill
                             ) {
                                 onSend("帮我梳理一下当前资产负债结构和本月收支情况")
@@ -1807,10 +1807,7 @@ fun AiConfigBottomSheet(
                         .clip(CircleShape)
                         .border(0.75.dp, palette.border, CircleShape)
                 )
-                Column {
-                    Text("鲸鲸 · DeepSeek 配置", style = MaterialTheme.typography.titleMedium, color = palette.ink)
-                    Text("密钥仅加密保存在本机，直接连接 DeepSeek", fontSize = 12.sp, color = palette.ink3)
-                }
+                Text("DeepSeek 配置", style = MaterialTheme.typography.titleMedium, color = palette.ink)
             }
 
             OutlinedTextField(
@@ -1854,8 +1851,8 @@ fun AiConfigBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "高级模型设置（默认官方，一般无需修改）",
-                    fontSize = 12.5.sp,
+                    text = "高级设置",
+                    fontSize = 13.sp,
                     color = palette.ink2
                 )
                 Icon(

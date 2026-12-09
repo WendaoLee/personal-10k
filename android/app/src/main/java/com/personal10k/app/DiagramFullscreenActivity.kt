@@ -213,42 +213,53 @@ private fun FullscreenDiagramScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = t("五表勾稽图", "资金流向图"),
+                    text = t("财务流向", "资金流向"),
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.ink
                 )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (selectedNode != null) {
-                        PillLabelAction(
+                        CircleIconAction(
                             icon = Icons.Rounded.TableChart,
-                            label = "看明细",
+                            contentDescription = "展开报表",
                             highlighted = true,
                             onClick = { sheetNode = selectedNode }
                         )
                     }
                     if (scale != 1f || offsetX != 0f || offsetY != 0f || selectedNode != null) {
-                        PillLabelAction(
+                        CircleIconAction(
                             icon = Icons.Rounded.RestartAlt,
-                            label = "重置",
+                            contentDescription = "重置",
                             highlighted = false,
                             onClick = {
                                 scale = 1f; offsetX = 0f; offsetY = 0f; selectedNode = null
                             }
                         )
                     }
-                    PillLabelAction(
-                        icon = Icons.Rounded.Translate,
-                        label = if (plainTerm) "白话" else "专业",
-                        highlighted = plainTerm,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleTerm()
-                        }
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (plainTerm) palette.accentSoft else palette.surface)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleTerm()
+                            }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (plainTerm) "白话" else "专业",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (plainTerm) palette.accent else palette.ink2,
+                            maxLines = 1
+                        )
+                    }
                     CircleIconAction(
                         icon = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                         contentDescription = if (masked) "显示金额" else "隐藏金额",
@@ -258,9 +269,9 @@ private fun FullscreenDiagramScreen(
                             onToggleMask()
                         }
                     )
-                    PillLabelAction(
+                    CircleIconAction(
                         icon = Icons.Rounded.FullscreenExit,
-                        label = "退出",
+                        contentDescription = "退出全屏",
                         highlighted = false,
                         onClick = onExit
                     )
@@ -353,40 +364,6 @@ private fun FullscreenDiagramScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PillLabelAction(
-    icon: ImageVector,
-    label: String,
-    highlighted: Boolean,
-    onClick: () -> Unit
-) {
-    val palette = LocalP10kPalette.current
-    Row(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (highlighted) palette.accentSoft else palette.surface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (highlighted) palette.accent else palette.ink2,
-            modifier = Modifier.size(15.dp)
-        )
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (highlighted) palette.accent else palette.ink2,
-            maxLines = 1
-        )
     }
 }
 

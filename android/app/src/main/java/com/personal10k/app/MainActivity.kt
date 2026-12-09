@@ -398,36 +398,24 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(palette.accentSoft)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .border(0.75.dp, palette.border, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showAiScreen = true
-                            }
-                            .padding(start = 5.dp, end = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.avatar_jingjing),
-                            contentDescription = "打开鲸鲸 AI 助手",
+                            contentDescription = "鲸鲸",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .border(0.5.dp, palette.border, CircleShape)
-                        )
-                        Text(
-                            text = "鲸鲸",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            maxLines = 1
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                     Box(

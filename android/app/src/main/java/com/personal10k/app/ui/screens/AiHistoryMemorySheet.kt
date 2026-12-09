@@ -377,7 +377,7 @@ fun AiHistoryMemorySheet(
                                 .weight(1f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("暂无历史对话，聊天后会自动保存并同步到服务器", fontSize = 13.5.sp, color = palette.ink3)
+                            Text("暂无对话", fontSize = 13.5.sp, color = palette.ink3)
                         }
                     } else {
                         val grouped = remember(sessions) { sessions.groupBy { it.sessionDate } }

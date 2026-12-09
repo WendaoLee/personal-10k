@@ -312,14 +312,6 @@ fun SettingsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (!lastSyncTime.isNullOrBlank()) {
-                        val friendlySync = lastSyncTime.replace('T', ' ').substringBefore('.').removeSuffix("Z")
-                        Text(
-                            text = "上次同步：$friendlySync",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.ink3
-                        )
-                    }
                     if (authExpired || pendingCount > 0) {
                         Text(
                             text = if (authExpired) "授权已过期，请重新扫码配对" else "有 $pendingCount 笔记录待上传",
@@ -393,9 +385,8 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.AutoAwesome,
                     badgeColor = palette.purple,
-                    title = "鲸鲸 AI 设置",
-                    subtitle = "配置 DeepSeek 密钥与朗读声音",
-                    trailingText = if (aiConfig.isConfigured) "已配置" else "去填写",
+                    title = "鲸鲸 AI",
+                    trailingText = if (aiConfig.isConfigured) "已配置" else "未配置",
                     showChevron = true,
                     onClick = { showAiConfigSheet = true }
                 )
@@ -403,8 +394,7 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.Reorder,
                     badgeColor = palette.teal,
-                    title = "账户默认顺序",
-                    subtitle = "排在第一位的账户记账时默认选中",
+                    title = "账户顺序",
                     trailingText = defaultAccountName,
                     showChevron = true,
                     onClick = onOpenAccountOrder
@@ -419,8 +409,7 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Translate,
                     badgeColor = palette.indigo,
-                    title = "使用白话术语",
-                    subtitle = "把「股东权益」「利润表」等会计词换成日常用语",
+                    title = "白话术语",
                     checked = plainTerm,
                     onCheckedChange = { onTogglePlainTerm() }
                 )
@@ -429,7 +418,6 @@ fun SettingsScreen(
                     icon = Icons.Rounded.VisibilityOff,
                     badgeColor = palette.accent,
                     title = "隐藏金额",
-                    subtitle = "用 **** 遮挡所有数字，方便在公共场合查看",
                     checked = masked,
                     onCheckedChange = { onToggleMask() }
                 )
@@ -440,7 +428,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         AppleIconBadge(Icons.Rounded.Contrast, Color(0xFF636366))
-                        Text("外观模式", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
+                        Text("外观", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
                     }
                     Spacer(Modifier.height(10.dp))
                     AppleSegmentedBar(
@@ -463,8 +451,7 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.Download,
                     badgeColor = palette.positive,
-                    title = "导出账本文件",
-                    subtitle = "保存为 .beancount 纯文本备份",
+                    title = "导出账本",
                     showChevron = true,
                     onClick = { exportLauncher.launch("personal-10k-mobile-${LocalDate.now()}.beancount") }
                 )
@@ -473,7 +460,6 @@ fun SettingsScreen(
                     icon = Icons.Rounded.QrCodeScanner,
                     badgeColor = palette.teal,
                     title = "重新扫码配对",
-                    subtitle = "更换服务器或重新授权本设备",
                     showChevron = true,
                     onClick = { showScanner = true }
                 )
@@ -491,7 +477,6 @@ fun SettingsScreen(
                     icon = Icons.Rounded.LinkOff,
                     badgeColor = palette.negative,
                     title = "解除设备绑定",
-                    subtitle = "断开服务器连接，本地离线记录不会丢失",
                     titleColor = palette.negative,
                     showChevron = false,
                     onClick = { showUnbindDialog = true }
@@ -508,7 +493,6 @@ private fun SettingsSwitchRow(
     icon: ImageVector,
     badgeColor: Color,
     title: String,
-    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -521,21 +505,12 @@ private fun SettingsSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AppleIconBadge(icon, badgeColor)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.ink
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = palette.ink3
-                )
-            }
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.ink,
+            modifier = Modifier.weight(1f)
+        )
         AppleToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -545,7 +520,6 @@ private fun SettingsActionRow(
     icon: ImageVector,
     badgeColor: Color,
     title: String,
-    subtitle: String? = null,
     trailingText: String? = null,
     titleColor: Color? = null,
     showChevron: Boolean = true,
@@ -561,21 +535,12 @@ private fun SettingsActionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AppleIconBadge(icon, badgeColor)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = titleColor ?: palette.ink
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = palette.ink3
-                )
-            }
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = titleColor ?: palette.ink,
+            modifier = Modifier.weight(1f)
+        )
         if (!trailingText.isNullOrBlank()) {
             Text(
                 text = trailingText,

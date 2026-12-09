@@ -182,15 +182,6 @@ fun AccountOrderScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item(key = "order_hint") {
-                Text(
-                    text = "按住右侧把手上下拖动排序；排在第一位的账户会在记账时默认选中。",
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    color = palette.ink2,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                )
-            }
             itemsIndexed(workingList, key = { _, item -> item.account }) { idx, acc ->
                 val isDragging = draggingKey == acc.account
                 val cleanName = acc.name.substringBefore("（").substringBefore("(").trim().ifEmpty { acc.name }
@@ -248,7 +239,7 @@ fun AccountOrderScreen(
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        text = "记账默认",
+                                        text = "默认",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.accent
