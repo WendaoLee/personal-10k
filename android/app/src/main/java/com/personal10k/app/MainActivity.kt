@@ -71,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.personal10k.app.ui.MainViewModel
+import com.personal10k.app.ui.components.JingjingPetAvatar
+import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.pairing.PairingScreen
 import com.personal10k.app.ui.screens.AccountOrderScreen
 import com.personal10k.app.ui.screens.AiChatScreen
@@ -212,6 +214,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val aiSearchHits by vm.aiSearchHits.collectAsState()
     val userMemory by vm.userMemory.collectAsState()
     val userMemorySnapshots by vm.userMemorySnapshots.collectAsState()
+    val aiFacts by vm.aiFacts.collectAsState()
+    val aiWikiPages by vm.aiWikiPages.collectAsState()
     val distillingSessionId by vm.distillingSessionId.collectAsState()
     val isSyncingAiMemory by vm.isSyncingAiMemory.collectAsState()
     val aiMessages by vm.aiMessages.collectAsState()
@@ -298,7 +302,10 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     }
 
     if (showAiScreen) {
-        BackHandler { showAiScreen = false }
+        BackHandler {
+            vm.onLeaveAiChat()
+            showAiScreen = false
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             AiChatScreen(
                 aiConfig = aiConfig,
@@ -307,6 +314,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 searchHits = aiSearchHits,
                 userMemory = userMemory,
                 memorySnapshots = userMemorySnapshots,
+                facts = aiFacts,
+                wikiPages = aiWikiPages,
                 distillingSessionId = distillingSessionId,
                 isSyncingMemory = isSyncingAiMemory,
                 messages = aiMessages,
@@ -349,9 +358,16 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 onAddManualMemory = vm::addManualMemory,
                 onRemoveManualMemory = vm::removeManualMemory,
                 onRollbackMemory = vm::rollbackUserMemory,
+                onAddManualFact = vm::addManualFact,
+                onDeleteFact = vm::deleteFact,
+                onSaveWikiPage = vm::saveWikiPage,
+                onDeleteWikiPage = vm::deleteWikiPage,
                 onSyncMemoryNow = { vm.syncAiMemoryNow(silent = false) },
                 onBuildExportText = vm::buildAiMemoryExportText,
-                onBack = { showAiScreen = false }
+                onBack = {
+                    vm.onLeaveAiChat()
+                    showAiScreen = false
+                }
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -437,20 +453,18 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
-                            .border(0.75.dp, palette.border, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showAiScreen = true
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.avatar_jingjing),
-                            contentDescription = "鲸鲸",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                        JingjingPetAvatar(
+                            state = JingjingState.IDLE,
+                            size = 36.dp,
+                            interactive = false
                         )
                     }
                     Box(

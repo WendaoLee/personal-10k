@@ -62,11 +62,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Edit
 import com.personal10k.app.data.ai.ConversationSearchHit
 import com.personal10k.app.data.ai.UserMemoryBundle
 import com.personal10k.app.data.ai.UserMemoryEngine
 import com.personal10k.app.data.local.AiSessionEntity
+import com.personal10k.app.data.local.AiSessionFactEntity
+import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.UserMemorySnapshotEntity
+import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.AppleSegmentedBar
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import kotlinx.coroutines.launch
@@ -83,6 +90,8 @@ fun AiHistoryMemorySheet(
     searchHits: List<ConversationSearchHit>,
     userMemory: UserMemoryBundle,
     snapshots: List<UserMemorySnapshotEntity>,
+    facts: List<AiSessionFactEntity>,
+    wikiPages: List<AiWikiPageEntity>,
     distillingSessionId: String?,
     isSyncing: Boolean,
     onSearch: (String) -> Unit,
@@ -92,6 +101,10 @@ fun AiHistoryMemorySheet(
     onAddManualMemory: (sectionKey: String, text: String) -> Unit,
     onRemoveManualMemory: (sectionKey: String, entryText: String) -> Unit,
     onRollbackMemory: (Int) -> Unit,
+    onAddManualFact: (kind: String, text: String) -> Unit,
+    onDeleteFact: (id: String) -> Unit,
+    onSaveWikiPage: (pageKey: String, type: String, title: String, summary: String, body: String) -> Unit,
+    onDeleteWikiPage: (pageKey: String) -> Unit,
     onSyncNow: () -> Unit,
     onBuildExportText: suspend () -> String,
     onDismiss: () -> Unit
@@ -108,6 +121,12 @@ fun AiHistoryMemorySheet(
     var searchQuery by remember { mutableStateOf("") }
     var addDialogSectionKey by remember { mutableStateOf<String?>(null) }
     var addDialogText by remember { mutableStateOf("") }
+    var showAddFactDialog by remember { mutableStateOf(false) }
+    var addFactKind by remember { mutableStateOf("lesson") }
+    var addFactText by remember { mutableStateOf("") }
+    var viewingWikiPage by remember { mutableStateOf<AiWikiPageEntity?>(null) }
+    var editingWikiPage by remember { mutableStateOf<AiWikiPageEntity?>(null) }
+    var showNewWikiDialog by remember { mutableStateOf(false) }
     var showSnapshotsDialog by remember { mutableStateOf(false) }
     var exportCopied by remember { mutableStateOf(false) }
 
@@ -133,8 +152,12 @@ fun AiHistoryMemorySheet(
                         onValueChange = { addDialogText = it },
                         placeholder = {
                             Text(
-                                if (secKey == "milestones") "例如：2026-12-08 完成首次期初结账与资产盘点"
-                                else "输入稳定有效的个人财务偏好或归类口径"
+                                when (secKey) {
+                                    "milestones" -> "2026-12-08 完成首次期初结账"
+                                    "experiences" -> "2026-12-09 股票重估必须用最新市值减账面余额"
+                                    "persona" -> "直接说结论，不要重复大段表格"
+                                    else -> "输入长期有效的记忆条目"
+                                }
                             )
                         },
                         maxLines = 3,
@@ -157,6 +180,206 @@ fun AiHistoryMemorySheet(
                 TextButton(onClick = {
                     addDialogSectionKey = null
                     addDialogText = ""
+                }) { Text("取消") }
+            }
+        )
+    }
+
+    // Add manual atomic fact dialog
+    if (showAddFactDialog) {
+        val factKinds = listOf(
+            "lesson" to "踩坑教训",
+            "experience" to "共同经历",
+            "persona" to "相处默契",
+            "decision" to "口径决策",
+            "event" to "财务事件"
+        )
+        AlertDialog(
+            onDismissRequest = {
+                showAddFactDialog = false
+                addFactText = ""
+            },
+            title = { Text("记录经历 / 教训", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        factKinds.forEach { (k, label) ->
+                            val selected = addFactKind == k
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) palette.accentSoft else softFill)
+                                    .clickable { addFactKind = k }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) palette.accent else palette.ink2
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = addFactText,
+                        onValueChange = { addFactText = it },
+                        placeholder = { Text("例如：之前算错朝朝宝利息，以后按单日净值核对") },
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = addFactText.isNotBlank(),
+                    onClick = {
+                        onAddManualFact(addFactKind, addFactText)
+                        showAddFactDialog = false
+                        addFactText = ""
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showAddFactDialog = false
+                    addFactText = ""
+                }) { Text("取消") }
+            }
+        )
+    }
+
+    // View Wiki page dialog
+    viewingWikiPage?.let { page ->
+        AlertDialog(
+            onDismissRequest = { viewingWikiPage = null },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(page.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(page.pageKey, fontSize = 11.5.sp, color = palette.ink3)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (page.summary.isNotBlank()) {
+                        Text(
+                            text = page.summary,
+                            fontSize = 13.sp,
+                            color = palette.ink2,
+                            lineHeight = 19.sp
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                    }
+                    MarkdownText(
+                        markdown = page.body.ifBlank { "_暂无正文_" },
+                        textColor = palette.ink,
+                        selectable = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    editingWikiPage = page
+                    viewingWikiPage = null
+                }) { Text("编辑") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewingWikiPage = null }) { Text("关闭") }
+            }
+        )
+    }
+
+    // Create / Edit Wiki page dialog
+    if (showNewWikiDialog || editingWikiPage != null) {
+        val target = editingWikiPage
+        var wType by remember(target?.pageKey, showNewWikiDialog) { mutableStateOf(target?.type ?: "topic") }
+        var wTitle by remember(target?.pageKey, showNewWikiDialog) { mutableStateOf(target?.title ?: "") }
+        var wSummary by remember(target?.pageKey, showNewWikiDialog) { mutableStateOf(target?.summary ?: "") }
+        var wBody by remember(target?.pageKey, showNewWikiDialog) { mutableStateOf(target?.body ?: "") }
+        val wikiTypes = listOf("topic" to "专题", "project" to "项目", "lesson" to "教训", "persona" to "默契")
+
+        AlertDialog(
+            onDismissRequest = {
+                showNewWikiDialog = false
+                editingWikiPage = null
+            },
+            title = { Text(if (target == null) "新建 Wiki" else "编辑 Wiki", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        wikiTypes.forEach { (k, label) ->
+                            val selected = wType == k
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) palette.accentSoft else softFill)
+                                    .clickable { wType = k }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) palette.accent else palette.ink2
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = wTitle,
+                        onValueChange = { wTitle = it },
+                        placeholder = { Text("标题") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    OutlinedTextField(
+                        value = wSummary,
+                        onValueChange = { wSummary = it },
+                        placeholder = { Text("一句话摘要") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    OutlinedTextField(
+                        value = wBody,
+                        onValueChange = { wBody = it },
+                        placeholder = { Text("Markdown 正文") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = wTitle.isNotBlank() || wBody.isNotBlank(),
+                    onClick = {
+                        onSaveWikiPage(target?.pageKey ?: "", wType, wTitle, wSummary, wBody)
+                        showNewWikiDialog = false
+                        editingWikiPage = null
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showNewWikiDialog = false
+                    editingWikiPage = null
                 }) { Text("取消") }
             }
         )
@@ -245,8 +468,9 @@ fun AiHistoryMemorySheet(
             ) {
                 AppleSegmentedBar(
                     items = listOf(
-                        "history" to "对话历史 (${sessions.size})",
-                        "memory" to "财务记忆"
+                        "history" to "对话 (${sessions.size})",
+                        "memory" to "记忆",
+                        "wiki" to "Wiki (${wikiPages.size})"
                     ),
                     selectedKey = selectedTab,
                     onSelect = { selectedTab = it },
@@ -499,8 +723,8 @@ fun AiHistoryMemorySheet(
                         }
                     }
                 }
-            } else {
-                // Tab 2: Finance-Specialized User Memory (5 sections + capacity + snapshots + export)
+            } else if (selectedTab == "memory") {
+                // Tab 2: Core Memory (7 sections including persona & experiences) + Atomic Facts
                 val cap = remember(userMemory) { UserMemoryEngine.measureCapacity(userMemory.sections, userMemory.version) }
                 val totalEntries = remember(userMemory) { userMemory.sections.values.sumOf { it.size } }
                 val progress = (cap.currentBytes.toFloat() / cap.targetBytes.toFloat()).coerceIn(0f, 1f)
@@ -595,7 +819,7 @@ fun AiHistoryMemorySheet(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .clickable(enabled = entries.size < sec.limit || sec.key == "milestones") {
+                                        .clickable(enabled = entries.size < sec.limit || sec.key == "milestones" || sec.key == "experiences") {
                                             addDialogSectionKey = sec.key
                                             addDialogText = ""
                                         }
@@ -645,6 +869,214 @@ fun AiHistoryMemorySheet(
                                     if (i != entries.lastIndex) {
                                         HorizontalDivider(thickness = 0.5.dp, color = hairline)
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Atomic Session Facts (`session_facts`) card
+                    item(key = "facts_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(softFill)
+                                .border(0.5.dp, hairline, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 13.dp, vertical = 11.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "经历与教训库 (${facts.size})",
+                                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                    color = palette.ink
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            addFactKind = "lesson"
+                                            addFactText = ""
+                                            showAddFactDialog = true
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "添加", tint = palette.accent, modifier = Modifier.size(14.dp))
+                                    Text("添加", fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.Medium)
+                                }
+                            }
+
+                            if (facts.isEmpty()) {
+                                Text("暂无记录", fontSize = 12.5.sp, color = palette.ink3)
+                            } else {
+                                val shown = facts.take(40)
+                                shown.forEachIndexed { idx, f ->
+                                    val (kindLabel, kindColor) = when (f.factKind) {
+                                        "lesson" -> "踩坑教训" to palette.negative
+                                        "persona" -> "相处默契" to palette.accent
+                                        "decision" -> "口径决策" to palette.positive
+                                        "event" -> "财务事件" to palette.warn
+                                        else -> "共同经历" to palette.ink2
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = kindLabel,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = kindColor
+                                                )
+                                                Text(
+                                                    text = f.factDate,
+                                                    style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                                                    color = palette.ink3
+                                                )
+                                            }
+                                            Text(
+                                                text = f.text,
+                                                fontSize = 13.5.sp,
+                                                color = palette.ink,
+                                                lineHeight = 19.sp
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "删除经历",
+                                            tint = palette.ink3,
+                                            modifier = Modifier
+                                                .padding(top = 2.dp)
+                                                .size(15.dp)
+                                                .clickable { onDeleteFact(f.id) }
+                                        )
+                                    }
+                                    if (idx != shown.lastIndex) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Tab 3: Structured Wiki (`wiki/index.md` + typed Markdown pages)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${wikiPages.size} 篇专题",
+                        style = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                        color = palette.ink2
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accentSoft)
+                            .clickable { showNewWikiDialog = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                        Text("新建", fontSize = 12.5.sp, color = palette.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (wikiPages.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("暂无专题 Wiki", fontSize = 13.5.sp, color = palette.ink3)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        items(wikiPages, key = { it.pageKey }) { page ->
+                            val (typeLabel, typeColor) = when (page.type) {
+                                "lesson" -> "教训" to palette.negative
+                                "project" -> "项目" to palette.positive
+                                "persona" -> "默契" to palette.warn
+                                else -> "专题" to palette.accent
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(softFill)
+                                    .border(0.5.dp, hairline, RoundedCornerShape(14.dp))
+                                    .clickable { viewingWikiPage = page }
+                                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(typeColor.copy(alpha = 0.13f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(typeLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = typeColor)
+                                    }
+                                    Text(
+                                        text = page.title,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "编辑",
+                                        tint = palette.ink3,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable { editingWikiPage = page }
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "删除",
+                                        tint = palette.ink3,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { onDeleteWikiPage(page.pageKey) }
+                                    )
+                                }
+                                if (page.summary.isNotBlank()) {
+                                    Text(
+                                        text = page.summary,
+                                        fontSize = 12.5.sp,
+                                        color = palette.ink2,
+                                        lineHeight = 18.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }

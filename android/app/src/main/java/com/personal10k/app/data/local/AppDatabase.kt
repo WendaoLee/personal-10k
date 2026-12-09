@@ -145,6 +145,45 @@ data class UserMemorySnapshotEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "ai_session_facts",
+    indices = [
+        Index(value = ["updatedAt"]),
+        Index(value = ["factKind"])
+    ]
+)
+data class AiSessionFactEntity(
+    @PrimaryKey val id: String,
+    val sourceId: String = "",
+    val factDate: String,
+    val factKind: String = "experience", // lesson | experience | persona | decision | event
+    val text: String,
+    val entitiesJson: String = "[]",
+    val textTokens: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null,
+    val dirty: Boolean = true
+)
+
+@Entity(
+    tableName = "ai_wiki_pages",
+    indices = [Index(value = ["updatedAt"])]
+)
+data class AiWikiPageEntity(
+    @PrimaryKey val pageKey: String,
+    val type: String = "topic", // persona | lesson | topic | project
+    val title: String,
+    val aliasesJson: String = "[]",
+    val summary: String = "",
+    val body: String = "",
+    val headingTokens: String = "",
+    val bodyTokens: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null,
+    val dirty: Boolean = true
+)
+
 @Dao
 interface PendingEntryDao {
     @Query("SELECT * FROM pending_entries WHERE status != 'SYNCED' ORDER BY createdAt DESC")
@@ -313,6 +352,44 @@ interface AiMemoryDao {
 
     @Query("DELETE FROM user_memory_snapshots WHERE version NOT IN (SELECT version FROM user_memory_snapshots ORDER BY version DESC LIMIT 30)")
     suspend fun pruneMemorySnapshots()
+
+    // ===== Linger-aligned session_facts & wiki_pages (Room v5) =====
+
+    @Query("SELECT * FROM ai_session_facts WHERE deletedAt IS NULL ORDER BY factDate DESC, updatedAt DESC LIMIT 500")
+    fun observeFacts(): Flow<List<AiSessionFactEntity>>
+
+    @Query("SELECT * FROM ai_session_facts WHERE deletedAt IS NULL ORDER BY factDate DESC, updatedAt DESC LIMIT 1000")
+    suspend fun getActiveFacts(): List<AiSessionFactEntity>
+
+    @Query("SELECT * FROM ai_session_facts WHERE id = :id LIMIT 1")
+    suspend fun getFact(id: String): AiSessionFactEntity?
+
+    @Query("SELECT * FROM ai_session_facts WHERE dirty = 1 ORDER BY updatedAt ASC")
+    suspend fun getDirtyFacts(): List<AiSessionFactEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFact(fact: AiSessionFactEntity)
+
+    @Query("UPDATE ai_session_facts SET dirty = 0 WHERE id IN (:ids)")
+    suspend fun markFactsClean(ids: List<String>)
+
+    @Query("SELECT * FROM ai_wiki_pages WHERE deletedAt IS NULL ORDER BY updatedAt DESC LIMIT 200")
+    fun observeWikiPages(): Flow<List<AiWikiPageEntity>>
+
+    @Query("SELECT * FROM ai_wiki_pages WHERE deletedAt IS NULL ORDER BY updatedAt DESC LIMIT 200")
+    suspend fun getActiveWikiPages(): List<AiWikiPageEntity>
+
+    @Query("SELECT * FROM ai_wiki_pages WHERE pageKey = :pageKey LIMIT 1")
+    suspend fun getWikiPage(pageKey: String): AiWikiPageEntity?
+
+    @Query("SELECT * FROM ai_wiki_pages WHERE dirty = 1 ORDER BY updatedAt ASC")
+    suspend fun getDirtyWikiPages(): List<AiWikiPageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWikiPage(page: AiWikiPageEntity)
+
+    @Query("UPDATE ai_wiki_pages SET dirty = 0 WHERE pageKey IN (:keys)")
+    suspend fun markWikiPagesClean(keys: List<String>)
 }
 
 @Database(
@@ -325,9 +402,11 @@ interface AiMemoryDao {
         AiMessageEntity::class,
         AiChunkEntity::class,
         UserMemoryStateEntity::class,
-        UserMemorySnapshotEntity::class
+        UserMemorySnapshotEntity::class,
+        AiSessionFactEntity::class,
+        AiWikiPageEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -441,6 +520,51 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_session_facts` (
+                        `id` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `factDate` TEXT NOT NULL,
+                        `factKind` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `entitiesJson` TEXT NOT NULL,
+                        `textTokens` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deletedAt` INTEGER,
+                        `dirty` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_session_facts_updatedAt` ON `ai_session_facts` (`updatedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_session_facts_factKind` ON `ai_session_facts` (`factKind`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_wiki_pages` (
+                        `pageKey` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `aliasesJson` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `headingTokens` TEXT NOT NULL,
+                        `bodyTokens` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deletedAt` INTEGER,
+                        `dirty` INTEGER NOT NULL,
+                        PRIMARY KEY(`pageKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_wiki_pages_updatedAt` ON `ai_wiki_pages` (`updatedAt`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -448,7 +572,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "personal10k.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

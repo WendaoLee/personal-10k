@@ -146,6 +146,8 @@ import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.UserMemoryBundle
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.AiSessionEntity
+import com.personal10k.app.data.local.AiSessionFactEntity
+import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.security.AiConfig
 import com.personal10k.app.ui.components.JingjingPetAvatar
@@ -173,6 +175,8 @@ fun AiChatScreen(
     searchHits: List<ConversationSearchHit>,
     userMemory: UserMemoryBundle,
     memorySnapshots: List<UserMemorySnapshotEntity>,
+    facts: List<AiSessionFactEntity>,
+    wikiPages: List<AiWikiPageEntity>,
     distillingSessionId: String?,
     isSyncingMemory: Boolean,
     messages: List<AiChatMessage>,
@@ -215,6 +219,10 @@ fun AiChatScreen(
     onAddManualMemory: (sectionKey: String, text: String) -> Unit,
     onRemoveManualMemory: (sectionKey: String, entryText: String) -> Unit,
     onRollbackMemory: (Int) -> Unit,
+    onAddManualFact: (kind: String, text: String) -> Unit,
+    onDeleteFact: (id: String) -> Unit,
+    onSaveWikiPage: (pageKey: String, type: String, title: String, summary: String, body: String) -> Unit,
+    onDeleteWikiPage: (pageKey: String) -> Unit,
     onSyncMemoryNow: () -> Unit,
     onBuildExportText: suspend () -> String,
     onBack: () -> Unit
@@ -394,6 +402,8 @@ fun AiChatScreen(
             searchHits = searchHits,
             userMemory = userMemory,
             snapshots = memorySnapshots,
+            facts = facts,
+            wikiPages = wikiPages,
             distillingSessionId = distillingSessionId,
             isSyncing = isSyncingMemory,
             onSearch = onSearchHistory,
@@ -403,6 +413,10 @@ fun AiChatScreen(
             onAddManualMemory = onAddManualMemory,
             onRemoveManualMemory = onRemoveManualMemory,
             onRollbackMemory = onRollbackMemory,
+            onAddManualFact = onAddManualFact,
+            onDeleteFact = onDeleteFact,
+            onSaveWikiPage = onSaveWikiPage,
+            onDeleteWikiPage = onDeleteWikiPage,
             onSyncNow = onSyncMemoryNow,
             onBuildExportText = onBuildExportText,
             onDismiss = { showHistorySheet = false }
@@ -590,6 +604,7 @@ fun AiChatScreen(
                             item(key = "a_body_${msg.id}") {
                                 AssistantBodySection(
                                     msg = msg,
+                                    useReasoner = useReasoner,
                                     hairline = hairline,
                                     softFill = softFill,
                                     isSpeaking = speakingMessageId == msg.id,
@@ -1269,6 +1284,7 @@ private fun UserMessageRow(
 @Composable
 private fun AssistantBodySection(
     msg: AiChatMessage,
+    useReasoner: Boolean,
     hairline: Color,
     softFill: Color,
     isSpeaking: Boolean,
@@ -1288,6 +1304,13 @@ private fun AssistantBodySection(
         }
     }
 
+    val msgPetState = when {
+        msg.isError -> JingjingState.BLOCKED
+        msg.isStreaming && useReasoner -> JingjingState.THINKING
+        msg.isStreaming -> JingjingState.WORKING
+        else -> JingjingState.IDLE
+    }
+
     // Flat editorial layout directly on clean canvas (ZERO box-inside-box borders)
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1295,16 +1318,13 @@ private fun AssistantBodySection(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.avatar_jingjing),
-                contentDescription = "鲸鲸",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .border(0.5.dp, hairline, CircleShape)
+            JingjingPetAvatar(
+                state = msgPetState,
+                size = 30.dp,
+                interactive = false,
+                allowSleep = false
             )
             Text(
                 text = "鲸鲸",

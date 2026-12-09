@@ -44,20 +44,24 @@ data class UserMemoryCapacityInfo(
  */
 object UserMemoryEngine {
     val SECTIONS: List<FinanceMemorySectionMeta> = listOf(
-        FinanceMemorySectionMeta("profile", "Profile", "个人与家庭概况", 6),
-        FinanceMemorySectionMeta("accounts_and_rules", "Accounts And Rules", "账户习惯与记账口径", 8),
-        FinanceMemorySectionMeta("income_and_career", "Income And Career", "收入结构与职业背景", 5),
-        FinanceMemorySectionMeta("goals_and_risk", "Goals And Risk", "理财目标与风险偏好", 6),
-        FinanceMemorySectionMeta("milestones", "Milestones", "关键财务节点", 8)
+        FinanceMemorySectionMeta("persona", "Persona", "人格与相处默契", 15),
+        FinanceMemorySectionMeta("experiences", "Experiences", "共同经历与踩坑教训", 25),
+        FinanceMemorySectionMeta("profile", "Profile", "个人与家庭概况", 12),
+        FinanceMemorySectionMeta("accounts_and_rules", "Accounts And Rules", "账户习惯与记账口径", 20),
+        FinanceMemorySectionMeta("income_and_career", "Income And Career", "收入结构与职业背景", 10),
+        FinanceMemorySectionMeta("goals_and_risk", "Goals And Risk", "理财目标与风险偏好", 12),
+        FinanceMemorySectionMeta("milestones", "Milestones", "关键财务节点", 20)
     )
 
     val SECTION_BY_KEY: Map<String, FinanceMemorySectionMeta> = SECTIONS.associateBy { it.key }
+    private val DATED_SECTIONS = setOf("experiences", "milestones")
+    private val BILATERAL_QUOTE_SECTIONS = setOf("persona", "experiences")
 
-    const val TARGET_BYTES = 4_500
-    const val MAX_BYTES = 6_000
-    const val MAX_ENTRY_CHARS = 200
-    const val MAX_QUOTE_CHARS = 300
-    const val MAX_EDITS = 60
+    const val TARGET_BYTES = 16_000
+    const val MAX_BYTES = 24_000
+    const val MAX_ENTRY_CHARS = 220
+    const val MAX_QUOTE_CHARS = 320
+    const val MAX_EDITS = 80
 
     private val BRACKET_DATE_SUFFIX = Regex("""\s*\[(\d{4}-\d{2}-\d{2})[^\]]*]\.?\s*$""")
     private val EVENT_DATE_PREFIX = Regex("""^\d{4}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?=[\s:,.：–—-]|$)""")
@@ -135,7 +139,7 @@ object UserMemoryEngine {
         val hasAny = SECTIONS.any { sections[it.key].orEmpty().isNotEmpty() }
         if (!hasAny) return ""
         return buildString {
-            appendLine("用户的长期财务记忆（经原话核验沉淀，回答与归类时优先遵循，但以当前真实账本数据为准）：")
+            appendLine("鲸鲸的常驻核心记忆（含人格默契、过往经历/踩坑教训与用户财务档案；回答、互动与算账时务必牢记并避免重犯历史错误，具体金额以当前真实账本为准）：")
             for (sec in SECTIONS) {
                 val list = sections[sec.key].orEmpty()
                 if (list.isEmpty()) continue
@@ -219,6 +223,7 @@ object UserMemoryEngine {
         edits: List<UserMemoryEdit>,
         today: String = LocalDate.now().toString(),
         userSpokenContent: String,
+        fullTranscript: String = userSpokenContent,
         requireQuote: Boolean = true
     ): UserMemoryApplyResult {
         val next = LinkedHashMap<String, MutableList<UserMemoryEntry>>()
@@ -238,17 +243,21 @@ object UserMemoryEngine {
             }
 
             if (requireQuote && (op == "add" || op == "replace")) {
-                if (!quotedIn(edit.quote, userSpokenContent)) {
+                val corpus = if (secMeta.key in BILATERAL_QUOTE_SECTIONS) fullTranscript else userSpokenContent
+                if (!quotedIn(edit.quote, corpus)) {
                     dropped.add("#$idx: 原话引用未通过 quotedIn 核验")
                     continue
                 }
             }
 
-            val cleanText = BRACKET_DATE_SUFFIX.replace(edit.text, "")
+            var cleanText = BRACKET_DATE_SUFFIX.replace(edit.text, "")
                 .replace(Regex("[\\r\\n]+"), " ")
                 .replace(Regex("\\s+"), " ")
                 .replace(Regex("[.。]+$"), "")
                 .trim()
+            if (secMeta.key == "experiences" && cleanText.isNotEmpty() && !EVENT_DATE_PREFIX.containsMatchIn(cleanText)) {
+                cleanText = "$today $cleanText"
+            }
 
             when (op) {
                 "add" -> {
@@ -266,17 +275,17 @@ object UserMemoryEngine {
                         dropped.add("#$idx: 条目已存在")
                         continue
                     }
-                    if (secMeta.key != "milestones" && list.size >= secMeta.limit) {
+                    if (secMeta.key !in DATED_SECTIONS && list.size >= secMeta.limit) {
                         dropped.add("#$idx: 分区 ${secMeta.key} 已达上限 (${secMeta.limit})")
                         continue
                     }
                     list.add(UserMemoryEntry(text = cleanText, date = today))
-                    if (secMeta.key == "milestones") {
+                    if (secMeta.key in DATED_SECTIONS) {
                         pruneOldestMilestones(list, secMeta.limit)
                     }
                     if (measureCapacity(next).currentBytes > MAX_BYTES) {
                         list.removeAt(list.lastIndex)
-                        dropped.add("#$idx: 超出 6000 字节总容量上限")
+                        dropped.add("#$idx: 超出 ${MAX_BYTES} 字节总容量上限")
                         continue
                     }
                     applied++
@@ -304,7 +313,7 @@ object UserMemoryEngine {
                     }
                     val targetList = next[secMeta.key]!!
                     targetList.add(UserMemoryEntry(text = cleanText, date = today))
-                    if (secMeta.key == "milestones") {
+                    if (secMeta.key in DATED_SECTIONS) {
                         pruneOldestMilestones(targetList, secMeta.limit)
                     }
                     applied++
@@ -348,7 +357,7 @@ object UserMemoryEngine {
         val sec = SECTION_BY_KEY[sectionKey] ?: return Result.failure(IllegalArgumentException("未知分区"))
         var clean = rawText.replace(Regex("[\\r\\n]+"), " ").replace(Regex("\\s+"), " ").trim().take(MAX_ENTRY_CHARS)
         if (clean.isEmpty()) return Result.failure(IllegalArgumentException("内容不能为空"))
-        if (sec.key == "milestones" && !EVENT_DATE_PREFIX.containsMatchIn(clean)) {
+        if (sec.key in DATED_SECTIONS && !EVENT_DATE_PREFIX.containsMatchIn(clean)) {
             clean = "$today $clean"
         }
         val res = applyEdits(

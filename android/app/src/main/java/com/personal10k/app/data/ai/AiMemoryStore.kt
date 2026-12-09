@@ -4,6 +4,8 @@ import com.personal10k.app.data.local.AiChunkEntity
 import com.personal10k.app.data.local.AiMemoryDao
 import com.personal10k.app.data.local.AiMessageEntity
 import com.personal10k.app.data.local.AiSessionEntity
+import com.personal10k.app.data.local.AiSessionFactEntity
+import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.local.UserMemoryStateEntity
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +47,8 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
     fun observeSessions(): Flow<List<AiSessionEntity>> = dao.observeSessions()
     fun observeUserMemory(): Flow<UserMemoryStateEntity?> = dao.observeUserMemory()
     fun observeMemorySnapshots(): Flow<List<UserMemorySnapshotEntity>> = dao.observeMemorySnapshots()
+    fun observeFacts(): Flow<List<AiSessionFactEntity>> = dao.observeFacts()
+    fun observeWikiPages(): Flow<List<AiWikiPageEntity>> = dao.observeWikiPages()
 
     companion object {
         private val LATIN_NUM_REGEX = Regex("""[a-z0-9][a-z0-9._-]*""")
@@ -534,7 +538,288 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
     suspend fun rollbackUserMemory(targetVersion: Int): UserMemoryBundle? = withContext(Dispatchers.IO) {
         val snap = dao.getMemorySnapshot(targetVersion) ?: return@withContext null
         val sections = UserMemoryEngine.parseSectionsJson(snap.sectionsJson)
-        commitUserMemory(sections, reason = "回滚到版本 v$targetVersion")
+        commitUserMemory(sections, reason = "恢复到版本 v$targetVersion")
+    }
+
+    // ===== Linger-aligned Atomic Session Facts (`session_facts`) =====
+
+    suspend fun addFact(
+        factKind: String,
+        text: String,
+        entities: List<String> = emptyList(),
+        sourceId: String = "",
+        factDate: String = LocalDate.now().toString()
+    ): AiSessionFactEntity? = withContext(Dispatchers.IO) {
+        val cleanText = text.replace(Regex("\\s+"), " ").trim().take(500)
+        if (cleanText.isEmpty()) return@withContext null
+        val cleanKind = factKind.trim().lowercase().ifBlank { "experience" }
+        val existing = dao.getActiveFacts()
+        if (existing.any { it.text.equals(cleanText, ignoreCase = true) }) {
+            return@withContext null
+        }
+        val now = System.currentTimeMillis()
+        val entitiesJson = stringsToJson(entities.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(12))
+        val tokens = encodeTokens(tokenizeLinger("$cleanKind $cleanText ${entities.joinToString(" ")}"))
+        val entity = AiSessionFactEntity(
+            id = "f_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}",
+            sourceId = sourceId,
+            factDate = factDate.ifBlank { LocalDate.now().toString() }.take(16),
+            factKind = cleanKind,
+            text = cleanText,
+            entitiesJson = entitiesJson,
+            textTokens = tokens,
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = null,
+            dirty = true
+        )
+        dao.upsertFact(entity)
+        entity
+    }
+
+    suspend fun softDeleteFact(id: String) = withContext(Dispatchers.IO) {
+        val existing = dao.getFact(id) ?: return@withContext
+        val now = System.currentTimeMillis()
+        dao.upsertFact(existing.copy(deletedAt = now, updatedAt = now, dirty = true))
+    }
+
+    suspend fun searchFacts(
+        query: String,
+        kindFilter: String? = null,
+        limit: Int = 8
+    ): List<AiSessionFactEntity> = withContext(Dispatchers.IO) {
+        val active = dao.getActiveFacts().filter {
+            kindFilter.isNullOrBlank() || it.factKind.equals(kindFilter.trim(), ignoreCase = true)
+        }
+        if (active.isEmpty()) return@withContext emptyList()
+        val qTrim = query.trim()
+        if (qTrim.isEmpty()) return@withContext active.take(limit)
+
+        val rawTokens = tokenizeLinger(qTrim).distinct().take(24)
+        if (rawTokens.isEmpty()) return@withContext active.take(limit)
+        val encodedQ = rawTokens.map { t -> "t_${TOKEN_CLEAN_REGEX.replace(t, "_")}" }.toSet()
+
+        val df = HashMap<String, Int>()
+        val tokenized = active.map { f ->
+            val toks = if (f.textTokens.isBlank()) encodeTokens(tokenizeLinger("${f.factKind} ${f.text}")).split(' ')
+            else f.textTokens.split(' ')
+            val set = toks.toHashSet()
+            for (qt in encodedQ) {
+                if (qt in set) df[qt] = (df[qt] ?: 0) + 1
+            }
+            f to toks
+        }
+        val nDocs = active.size.toDouble()
+        val avgLen = tokenized.map { it.second.size.coerceAtLeast(1) }.average().coerceAtLeast(1.0)
+        val k1 = 1.2
+        val b = 0.75
+
+        tokenized.mapNotNull { (fact, toks) ->
+            var score = 0.0
+            val docLen = toks.size.coerceAtLeast(1).toDouble()
+            for (qt in encodedQ) {
+                val tf = toks.count { it == qt }.toDouble()
+                if (tf <= 0.0) continue
+                val nqi = (df[qt] ?: 0).toDouble()
+                val idf = ln(((nDocs - nqi + 0.5) / (nqi + 0.5)) + 1.0)
+                score += idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (docLen / avgLen))))
+            }
+            if (fact.text.contains(qTrim, ignoreCase = true)) score += 2.0
+            if (fact.factKind == "lesson" || fact.factKind == "persona") score *= 1.25
+            if (score > 0.0) fact to score else null
+        }.sortedByDescending { it.second }.take(limit).map { it.first }
+    }
+
+    // ===== Linger-aligned Structured Wiki Pages (`ai_wiki_pages`) =====
+
+    suspend fun listWikiPages(query: String = ""): List<AiWikiPageEntity> = withContext(Dispatchers.IO) {
+        val active = dao.getActiveWikiPages()
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return@withContext active
+        active.filter { p ->
+            p.pageKey.lowercase().contains(q) ||
+                p.title.lowercase().contains(q) ||
+                p.aliasesJson.lowercase().contains(q)
+        }
+    }
+
+    suspend fun getWikiPage(pageKey: String): AiWikiPageEntity? = withContext(Dispatchers.IO) {
+        dao.getWikiPage(pageKey.trim())?.takeIf { it.deletedAt == null }
+    }
+
+    suspend fun upsertWikiPage(
+        pageKey: String,
+        type: String = "topic",
+        title: String,
+        summary: String,
+        body: String,
+        aliases: List<String> = emptyList(),
+        appendMode: Boolean = false
+    ): AiWikiPageEntity = withContext(Dispatchers.IO) {
+        val cleanKey = pageKey.trim().lowercase()
+            .replace(Regex("[^a-z0-9/_-]"), "-")
+            .replace(Regex("/+"), "/")
+            .trim('/')
+            .ifBlank { "topics/note-${System.currentTimeMillis()}" }
+            .take(100)
+        val existing = dao.getWikiPage(cleanKey)?.takeIf { it.deletedAt == null }
+        val cleanType = type.trim().lowercase().ifBlank { existing?.type ?: "topic" }.take(24)
+        val cleanTitle = title.trim().ifBlank { existing?.title ?: cleanKey }.take(120)
+        val cleanSummary = summary.trim().ifBlank { existing?.summary.orEmpty() }.take(500)
+        val mergedBody = if (appendMode && existing != null && existing.body.isNotBlank()) {
+            "${existing.body.trimEnd()}\n\n${body.trim()}"
+        } else {
+            body.trim()
+        }.take(24_000)
+
+        val mergedAliases = (stringsFromJson(existing?.aliasesJson ?: "[]") + aliases)
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(12)
+        val aliasesJson = stringsToJson(mergedAliases)
+        val hTok = encodeTokens(tokenizeLinger("$cleanTitle $aliasesJson $cleanSummary"))
+        val bTok = encodeTokens(tokenizeLinger(mergedBody))
+        val now = System.currentTimeMillis()
+        val entity = AiWikiPageEntity(
+            pageKey = cleanKey,
+            type = cleanType,
+            title = cleanTitle,
+            aliasesJson = aliasesJson,
+            summary = cleanSummary,
+            body = mergedBody,
+            headingTokens = hTok,
+            bodyTokens = bTok,
+            updatedAt = now,
+            deletedAt = null,
+            dirty = true
+        )
+        dao.upsertWikiPage(entity)
+        entity
+    }
+
+    suspend fun softDeleteWikiPage(pageKey: String) = withContext(Dispatchers.IO) {
+        val existing = dao.getWikiPage(pageKey) ?: return@withContext
+        val now = System.currentTimeMillis()
+        dao.upsertWikiPage(existing.copy(deletedAt = now, updatedAt = now, dirty = true))
+    }
+
+    suspend fun searchWikiPages(query: String, limit: Int = 5): List<AiWikiPageEntity> = withContext(Dispatchers.IO) {
+        val active = dao.getActiveWikiPages()
+        if (active.isEmpty()) return@withContext emptyList()
+        val qTrim = query.trim()
+        if (qTrim.isEmpty()) return@withContext active.take(limit)
+
+        val rawTokens = tokenizeLinger(qTrim).distinct().take(24)
+        if (rawTokens.isEmpty()) return@withContext emptyList()
+        val encodedQ = rawTokens.map { t -> "t_${TOKEN_CLEAN_REGEX.replace(t, "_")}" }.toSet()
+
+        active.mapNotNull { p ->
+            val hList = if (p.headingTokens.isBlank()) emptyList() else p.headingTokens.split(' ')
+            val bList = if (p.bodyTokens.isBlank()) emptyList() else p.bodyTokens.split(' ')
+            var score = 0.0
+            for (qt in encodedQ) {
+                score += hList.count { it == qt } * 3.0
+                score += bList.count { it == qt } * 1.0
+            }
+            if (p.title.contains(qTrim, ignoreCase = true) || p.summary.contains(qTrim, ignoreCase = true)) {
+                score += 4.0
+            }
+            if (score > 0.0) p to score else null
+        }.sortedByDescending { it.second }.take(limit).map { it.first }
+    }
+
+    /**
+     * Linger-aligned unified memory search (`memory_search`): returns dual rankings
+     * (`summaries`: Wiki pages + past conversations, `facts`: atomic session_facts).
+     */
+    suspend fun searchMemoryUnified(
+        query: String,
+        excludeSessionId: String? = null,
+        limit: Int = 6
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val wikiHits = searchWikiPages(query, limit = limit)
+        val convHits = searchConversations(query, excludeSessionId = excludeSessionId, limit = limit)
+        val factHits = searchFacts(query, limit = limit)
+
+        val summariesArr = JSONArray()
+        for (w in wikiHits) {
+            summariesArr.put(JSONObject().apply {
+                put("kind", "wiki")
+                put("key", w.pageKey)
+                put("type", w.type)
+                put("title", w.title)
+                put("summary", w.summary.ifBlank { w.body.take(180) })
+            })
+        }
+        for (c in convHits) {
+            summariesArr.put(JSONObject().apply {
+                put("kind", "conversation")
+                put("sessionId", c.sessionId)
+                put("date", c.sessionDate)
+                put("title", c.title)
+                put("snippet", c.snippet)
+            })
+        }
+
+        val factsArr = JSONArray()
+        for (f in factHits) {
+            factsArr.put(JSONObject().apply {
+                put("id", f.id)
+                put("date", f.factDate)
+                put("kind", f.factKind)
+                put("text", f.text)
+            })
+        }
+
+        JSONObject().apply {
+            put("summaries", summariesArr)
+            put("facts", factsArr)
+        }
+    }
+
+    /**
+     * Builds compact auto-injected recall context for every user turn (<5ms local BM25, zero network):
+     * - Recent lessons/mistakes (always included so Jingjing remembers past slip-ups)
+     * - Query-matched facts from `ai_session_facts`
+     * - Compact `wiki/index` catalog + top matched Wiki summaries
+     */
+    suspend fun buildAutoRecallBlock(
+        userQuery: String,
+        currentSessionId: String
+    ): String = withContext(Dispatchers.IO) {
+        val allFacts = dao.getActiveFacts()
+        val allWiki = dao.getActiveWikiPages()
+        if (allFacts.isEmpty() && allWiki.isEmpty()) return@withContext ""
+
+        val recentLessons = allFacts.filter { it.factKind == "lesson" || it.factKind == "persona" }.take(5)
+        val matchedFacts = if (userQuery.isNotBlank()) searchFacts(userQuery, limit = 5) else emptyList()
+        val combinedFacts = (recentLessons + matchedFacts).distinctBy { it.id }.take(8)
+
+        val matchedWiki = if (userQuery.isNotBlank()) searchWikiPages(userQuery, limit = 2) else emptyList()
+
+        buildString {
+            if (combinedFacts.isNotEmpty()) {
+                appendLine("【自动召回的过往经历与教训】")
+                for (f in combinedFacts) {
+                    val tag = when (f.factKind) {
+                        "lesson" -> "踩坑教训"
+                        "persona" -> "默契"
+                        "decision" -> "口径决策"
+                        "event" -> "财务事件"
+                        else -> "经历"
+                    }
+                    appendLine("- [${f.factDate} · $tag] ${f.text}")
+                }
+            }
+            if (matchedWiki.isNotEmpty()) {
+                appendLine("【相关主题 Wiki 摘要（需要细节可调用 wiki_read）】")
+                for (w in matchedWiki) {
+                    appendLine("- ${w.pageKey}（${w.title}）：${w.summary.ifBlank { w.body.take(140) }}")
+                }
+            }
+            if (allWiki.isNotEmpty()) {
+                val catalog = allWiki.take(20).joinToString("、") { "${it.title}(${it.pageKey})" }
+                appendLine("【已有 Wiki 目录】$catalog")
+            }
+        }.trim()
     }
 
     // ===== Server Sync Helpers =====
@@ -591,6 +876,43 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
             })
         }
 
+        val dirtyFacts = dao.getDirtyFacts()
+        if (dirtyFacts.isNotEmpty()) {
+            val fArr = JSONArray()
+            for (f in dirtyFacts) {
+                fArr.put(JSONObject().apply {
+                    put("id", f.id)
+                    put("sourceId", f.sourceId)
+                    put("factDate", f.factDate)
+                    put("factKind", f.factKind)
+                    put("text", f.text)
+                    put("entitiesJson", f.entitiesJson)
+                    put("createdAt", f.createdAt)
+                    put("updatedAt", f.updatedAt)
+                    if (f.deletedAt != null) put("deletedAt", f.deletedAt)
+                })
+            }
+            root.put("facts", fArr)
+        }
+
+        val dirtyWiki = dao.getDirtyWikiPages()
+        if (dirtyWiki.isNotEmpty()) {
+            val wArr = JSONArray()
+            for (w in dirtyWiki) {
+                wArr.put(JSONObject().apply {
+                    put("pageKey", w.pageKey)
+                    put("type", w.type)
+                    put("title", w.title)
+                    put("aliasesJson", w.aliasesJson)
+                    put("summary", w.summary)
+                    put("body", w.body)
+                    put("updatedAt", w.updatedAt)
+                    if (w.deletedAt != null) put("deletedAt", w.deletedAt)
+                })
+            }
+            root.put("wikiPages", wArr)
+        }
+
         root
     }
 
@@ -600,6 +922,14 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
             dao.markSessionsClean(pushedDirty)
         }
         dao.markUserMemoryClean()
+        val pushedFacts = dao.getDirtyFacts().map { it.id }
+        if (pushedFacts.isNotEmpty()) {
+            dao.markFactsClean(pushedFacts)
+        }
+        val pushedWiki = dao.getDirtyWikiPages().map { it.pageKey }
+        if (pushedWiki.isNotEmpty()) {
+            dao.markWikiPagesClean(pushedWiki)
+        }
 
         // Apply remote sessions newer than local
         val sessionsArr = resp.optJSONArray("sessions") ?: JSONArray()
@@ -703,13 +1033,76 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
             dao.pruneMemorySnapshots()
         }
 
+        // Apply remote atomic facts newer than local
+        val factsArr = resp.optJSONArray("facts") ?: JSONArray()
+        for (i in 0 until factsArr.length()) {
+            val fo = factsArr.optJSONObject(i) ?: continue
+            val fid = fo.optString("id").trim()
+            if (fid.isEmpty()) continue
+            val remoteUpd = fo.optLong("updatedAt", 0L)
+            val local = dao.getFact(fid)
+            if (local != null && local.updatedAt >= remoteUpd) continue
+            val deletedAt = if (fo.isNull("deletedAt")) null else fo.optLong("deletedAt").takeIf { it > 0L }
+            val kind = fo.optString("factKind", "experience")
+            val text = fo.optString("text", "")
+            val entJson = fo.optString("entitiesJson", "[]")
+            dao.upsertFact(
+                AiSessionFactEntity(
+                    id = fid,
+                    sourceId = fo.optString("sourceId", ""),
+                    factDate = fo.optString("factDate", LocalDate.now().toString()),
+                    factKind = kind,
+                    text = text,
+                    entitiesJson = entJson,
+                    textTokens = encodeTokens(tokenizeLinger("$kind $text $entJson")),
+                    createdAt = fo.optLong("createdAt", remoteUpd),
+                    updatedAt = remoteUpd,
+                    deletedAt = deletedAt,
+                    dirty = false
+                )
+            )
+        }
+
+        // Apply remote wiki pages newer than local
+        val wikiArr = resp.optJSONArray("wikiPages") ?: JSONArray()
+        for (i in 0 until wikiArr.length()) {
+            val wo = wikiArr.optJSONObject(i) ?: continue
+            val key = wo.optString("pageKey").trim()
+            if (key.isEmpty()) continue
+            val remoteUpd = wo.optLong("updatedAt", 0L)
+            val local = dao.getWikiPage(key)
+            if (local != null && local.updatedAt >= remoteUpd) continue
+            val deletedAt = if (wo.isNull("deletedAt")) null else wo.optLong("deletedAt").takeIf { it > 0L }
+            val title = wo.optString("title", key)
+            val aliasesJson = wo.optString("aliasesJson", "[]")
+            val summary = wo.optString("summary", "")
+            val body = wo.optString("body", "")
+            dao.upsertWikiPage(
+                AiWikiPageEntity(
+                    pageKey = key,
+                    type = wo.optString("type", "topic"),
+                    title = title,
+                    aliasesJson = aliasesJson,
+                    summary = summary,
+                    body = body,
+                    headingTokens = encodeTokens(tokenizeLinger("$title $aliasesJson $summary")),
+                    bodyTokens = encodeTokens(tokenizeLinger(body)),
+                    updatedAt = remoteUpd,
+                    deletedAt = deletedAt,
+                    dirty = false
+                )
+            )
+        }
+
         resp.optLong("serverTime", System.currentTimeMillis())
     }
 
-    /** Export local sessions + user memory in `linger-wiki-memory-demo` / `memene_wiki` compatible format. */
+    /** Export local sessions + user memory + wiki + facts in `linger-wiki-memory-demo` compatible format. */
     suspend fun exportForLingerText(): String = withContext(Dispatchers.IO) {
         val mem = getUserMemoryBundle()
         val sessions = dao.getActiveSessions()
+        val facts = dao.getActiveFacts()
+        val wikiPages = dao.getActiveWikiPages()
         val convArr = JSONArray()
         for (s in sessions) {
             val msgs = dao.getMessages(s.id).sortedBy { it.seq }
@@ -745,10 +1138,33 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
             })
         }
 
+        val factsArr = JSONArray()
+        for (f in facts) {
+            factsArr.put(JSONObject().apply {
+                put("id", f.id)
+                put("factDate", f.factDate)
+                put("factKind", f.factKind)
+                put("text", f.text)
+            })
+        }
+
+        val wikiArr = JSONArray()
+        for (w in wikiPages) {
+            wikiArr.put(JSONObject().apply {
+                put("pageKey", w.pageKey)
+                put("type", w.type)
+                put("title", w.title)
+                put("summary", w.summary)
+                put("body", w.body)
+            })
+        }
+
         JSONObject().apply {
-            put("format", "linger-finance-memory-v1")
+            put("format", "linger-finance-memory-v2")
             put("exportedAt", Instant.now().toString())
             put("userMemoryMarkdown", UserMemoryEngine.renderMarkdown(mem.sections, mem.version))
+            put("wikiPages", wikiArr)
+            put("facts", factsArr)
             put("conversations", convArr)
         }.toString(2)
     }

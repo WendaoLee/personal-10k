@@ -21,6 +21,8 @@ import com.personal10k.app.data.ai.WavAudioPlayer
 import com.personal10k.app.data.ai.WavVoiceRecorder
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.AiSessionEntity
+import com.personal10k.app.data.local.AiSessionFactEntity
+import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.AppDatabase
 import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
@@ -76,6 +78,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val voiceRecorder = WavVoiceRecorder()
     private val audioPlayer = WavAudioPlayer()
     private var activeAiJob: Job? = null
+    private var hasRestoredInitialAiSession = false
+    private var userStartedNewAiChat = false
+    private val distilledTurnMarks = HashMap<String, Int>()
 
     private val _credentials = MutableStateFlow(creds.getCredentials())
     val credentials: StateFlow<PairedCredentials?> = _credentials.asStateFlow()
@@ -127,6 +132,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserMemoryBundle(0, 0L, UserMemoryEngine.emptySections(), false))
 
     val userMemorySnapshots: StateFlow<List<UserMemorySnapshotEntity>> = aiMemory.observeMemorySnapshots()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val aiFacts: StateFlow<List<AiSessionFactEntity>> = aiMemory.observeFacts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val aiWikiPages: StateFlow<List<AiWikiPageEntity>> = aiMemory.observeWikiPages()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _aiPendingImages = MutableStateFlow<List<EncodedImage>>(emptyList())
@@ -226,11 +237,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 val latest = aiMemory.getLatestActiveSession()
-                if (latest != null && _aiMessages.value.isEmpty()) {
+                if (latest != null && _aiMessages.value.isEmpty() && !userStartedNewAiChat) {
                     val msgs = aiMemory.loadSessionMessages(latest.id)
                     if (msgs.isNotEmpty()) {
                         _activeAiSessionId.value = latest.id
                         _aiMessages.value = msgs
+                        hasRestoredInitialAiSession = true
                     }
                 }
             }
@@ -883,6 +895,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_isAiSending.value) return
         audioPlayer.stop()
         _speakingMessageId.value = null
+        userStartedNewAiChat = true
+        hasRestoredInitialAiSession = true
+
         val prevId = _activeAiSessionId.value
         val prevMsgs = _aiMessages.value
         val userTurns = prevMsgs.count { it.role == "user" }
@@ -903,10 +918,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _aiPendingDocs.value = emptyList()
     }
 
+    fun onLeaveAiChat() {
+        if (_isAiSending.value || !_aiConfig.value.isConfigured) return
+        val sid = _activeAiSessionId.value
+        val msgs = _aiMessages.value
+        val userTurns = msgs.count { it.role == "user" }
+        if (userTurns < 2 || userTurns <= (distilledTurnMarks[sid] ?: 0)) return
+        viewModelScope.launch {
+            val existing = aiMemory.getSession(sid)
+            if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
+                distillSessionInternal(sid, manual = false)
+            }
+        }
+    }
+
     fun openAiSession(sessionId: String) {
         if (_isAiSending.value) return
         audioPlayer.stop()
         _speakingMessageId.value = null
+        userStartedNewAiChat = false
+        hasRestoredInitialAiSession = true
         viewModelScope.launch {
             val msgs = aiMemory.loadSessionMessages(sessionId)
             _activeAiSessionId.value = sessionId
@@ -920,6 +951,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             aiMemory.softDeleteSession(sessionId)
             if (_activeAiSessionId.value == sessionId) {
+                userStartedNewAiChat = true
+                hasRestoredInitialAiSession = true
                 _activeAiSessionId.value = UUID.randomUUID().toString()
                 _aiMessages.value = emptyList()
             }
@@ -962,10 +995,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _distillingSessionId.value = sessionId
         try {
             val curMem = aiMemory.getUserMemoryBundle()
+            val wikiCatalog = aiMemory.listWikiPages().take(30).joinToString("\n") {
+                "${it.pageKey} | ${it.title} | ${it.summary}"
+            }
             val result = aiClient.distillSessionAndMemory(
                 config = cfg,
                 sessionMessages = msgs,
-                currentMemory = curMem.sections
+                currentMemory = curMem.sections,
+                existingWikiCatalog = wikiCatalog
             )
             val now = System.currentTimeMillis()
             aiMemory.saveActiveSession(
@@ -976,13 +1013,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 distilledAt = now
             )
 
-            // Deterministic Linger `quotedIn` guard: verify ONLY against human user's own utterances!
+            // Deterministic Linger `quotedIn` guard:
+            // - User fact sections strictly verify against human user's own utterances
+            // - persona & experiences verify against full bilateral dialogue
             val userSpokenOnly = msgs.filter { it.role == "user" }.joinToString("\n\n") { it.text }
+            val fullTranscript = msgs.joinToString("\n\n") { it.text }
             val applied = if (result.memoryEdits.isNotEmpty()) {
                 val res = UserMemoryEngine.applyEdits(
                     current = curMem.sections,
                     edits = result.memoryEdits,
                     userSpokenContent = userSpokenOnly,
+                    fullTranscript = fullTranscript,
                     requireQuote = true
                 )
                 if (res.appliedCount > 0) {
@@ -994,9 +1035,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 res.appliedCount
             } else 0
 
+            var savedFacts = 0
+            for (f in result.facts) {
+                val inserted = aiMemory.addFact(
+                    factKind = f.kind,
+                    text = f.text,
+                    entities = f.entities,
+                    sourceId = sessionId
+                )
+                if (inserted != null) savedFacts++
+            }
+
+            var savedWikis = 0
+            for (w in result.wikiPatches) {
+                aiMemory.upsertWikiPage(
+                    pageKey = w.key,
+                    type = w.type,
+                    title = w.title,
+                    summary = w.summary,
+                    body = w.body,
+                    appendMode = w.append
+                )
+                savedWikis++
+            }
+
+            distilledTurnMarks[sessionId] = msgs.count { it.role == "user" }
             syncAiMemoryNow(silent = true)
             if (manual) {
-                val msg = if (applied > 0) "已生成摘要并记住 $applied 条偏好" else "已生成对话标题与摘要"
+                val parts = mutableListOf<String>()
+                if (applied > 0) parts.add("核心记忆 +$applied")
+                if (savedFacts > 0) parts.add("经历教训 +$savedFacts")
+                if (savedWikis > 0) parts.add("Wiki +$savedWikis")
+                val msg = if (parts.isNotEmpty()) "已沉淀：${parts.joinToString("，")}" else "已生成对话标题与摘要"
                 _banner.value = UiBanner(msg)
             }
         } catch (e: Exception) {
@@ -1045,6 +1115,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addManualFact(kind: String, text: String) {
+        viewModelScope.launch {
+            val added = aiMemory.addFact(factKind = kind, text = text)
+            if (added != null) {
+                _banner.value = UiBanner("已记录到鲸鲸经历库")
+                syncAiMemoryNow(silent = true)
+            } else {
+                _banner.value = UiBanner("内容为空或已存在相同记录", isError = true)
+            }
+        }
+    }
+
+    fun deleteFact(id: String) {
+        viewModelScope.launch {
+            aiMemory.softDeleteFact(id)
+            _banner.value = UiBanner("已移除该条经历记录")
+            syncAiMemoryNow(silent = true)
+        }
+    }
+
+    fun saveWikiPage(pageKey: String, type: String, title: String, summary: String, body: String) {
+        viewModelScope.launch {
+            if (title.isBlank() && body.isBlank()) {
+                _banner.value = UiBanner("标题与正文不能同时为空", isError = true)
+                return@launch
+            }
+            val key = pageKey.trim().ifBlank {
+                val prefix = when (type) {
+                    "project" -> "projects"
+                    "lesson" -> "lessons"
+                    "persona" -> "persona"
+                    else -> "topics"
+                }
+                "$prefix/note-${System.currentTimeMillis() % 100000}"
+            }
+            aiMemory.upsertWikiPage(
+                pageKey = key,
+                type = type,
+                title = title,
+                summary = summary,
+                body = body,
+                appendMode = false
+            )
+            _banner.value = UiBanner("Wiki 已保存")
+            syncAiMemoryNow(silent = true)
+        }
+    }
+
+    fun deleteWikiPage(pageKey: String) {
+        viewModelScope.launch {
+            aiMemory.softDeleteWikiPage(pageKey)
+            _banner.value = UiBanner("已删除该 Wiki 页面")
+            syncAiMemoryNow(silent = true)
+        }
+    }
+
     suspend fun buildAiMemoryExportText(): String = aiMemory.exportForLingerText()
 
     fun syncAiMemoryNow(silent: Boolean = true) {
@@ -1058,14 +1184,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val respJson = api.syncAiMemory(cred.serverUrl, cred.deviceToken, reqJson)
                 val serverTime = aiMemory.applySyncResponseJson(respJson)
                 creds.setAiMemorySyncSince(serverTime)
-                // If active session is empty after fresh install/login, restore newest synced session
-                if (_aiMessages.value.isEmpty()) {
+                // Only auto-restore latest session on cold launch / fresh install, NEVER after user taps New Chat!
+                if (_aiMessages.value.isEmpty() && !hasRestoredInitialAiSession && !userStartedNewAiChat) {
                     val latest = aiMemory.getLatestActiveSession()
                     if (latest != null) {
                         val msgs = aiMemory.loadSessionMessages(latest.id)
                         if (msgs.isNotEmpty()) {
                             _activeAiSessionId.value = latest.id
                             _aiMessages.value = msgs
+                            hasRestoredInitialAiSession = true
                         }
                     }
                 }
@@ -1104,6 +1231,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isEmpty() && images.isEmpty() && docs.isEmpty()) return
 
         val currentSid = _activeAiSessionId.value
+        userStartedNewAiChat = false
+        hasRestoredInitialAiSession = true
         val historySnapshot = _aiMessages.value
         val displayUserText = text.ifEmpty {
             when {
@@ -1134,6 +1263,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isAiSending.value = true
             try {
                 val memPrompt = UserMemoryEngine.renderCompactPromptBlock(aiMemory.getUserMemoryBundle().sections)
+                val autoRecall = aiMemory.buildAutoRecallBlock(displayUserText, currentSid)
                 val res = aiClient.chatStreaming(
                     config = cfg,
                     useThinking = _aiUseReasoner.value,
@@ -1147,8 +1277,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     syncedTxs = syncedTxs.value,
                     unsynced = unsyncedEntries.value,
                     userMemoryPrompt = memPrompt,
+                    autoRecallPrompt = autoRecall,
                     memoryStore = aiMemory,
                     currentSessionId = currentSid,
+                    onMemoryMutated = { syncAiMemoryNow(silent = true) },
                     onProgress = { reasoning, content, statusNote ->
                         _aiMessages.value = _aiMessages.value.map { m ->
                             if (m.id != assistantMsgId) m
@@ -1198,6 +1330,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isAiSending.value = false
                 activeAiJob = null
                 persistActiveSessionAndSync()
+                val userTurnsNow = _aiMessages.value.count { it.role == "user" }
+                val lastMark = distilledTurnMarks[currentSid] ?: 0
+                if (_aiConfig.value.isConfigured && userTurnsNow >= 3 && userTurnsNow - lastMark >= 3) {
+                    viewModelScope.launch {
+                        distillSessionInternal(currentSid, manual = false)
+                    }
+                }
             }
         }
     }

@@ -1,6 +1,8 @@
 package com.personal10k.app.ui.components
 
+import android.content.res.Resources
 import android.graphics.BitmapFactory
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +48,20 @@ private const val SHEET_COLS = 6
 private const val SHEET_ROWS = 4
 private const val SHEET_FRAMES = SHEET_COLS * SHEET_ROWS
 
+private object JingjingSheetCache {
+    private val cache = ConcurrentHashMap<Int, ImageBitmap>()
+
+    fun get(resources: Resources, resId: Int): ImageBitmap? {
+        cache[resId]?.let { return it }
+        val decoded = runCatching {
+            val opts = BitmapFactory.Options().apply { inScaled = false }
+            BitmapFactory.decodeResource(resources, resId, opts)?.asImageBitmap()
+        }.getOrNull() ?: return null
+        cache.putIfAbsent(resId, decoded)
+        return cache[resId] ?: decoded
+    }
+}
+
 /**
  * Animated maid-outfit Jingjing companion powered by 6x4 transparent WebP sprite sheets
  * derived from PC2005-cloud/dsh-pet (MIT License).
@@ -55,6 +71,7 @@ fun JingjingPetAvatar(
     state: JingjingState,
     size: Dp = 44.dp,
     interactive: Boolean = true,
+    allowSleep: Boolean = true,
     contentDescription: String = "鲸鲸",
     onTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -152,11 +169,11 @@ fun JingjingPetAvatar(
                 val sleepAfterMs = 45_000L
                 var step = 0
                 val cycle = (0 until SHEET_FRAMES).toList() + (SHEET_FRAMES - 2 downTo 1).toList()
-                while (elapsedMs < sleepAfterMs) {
+                while (!allowSleep || elapsedMs < sleepAfterMs) {
                     frameIndex = cycle[step % cycle.size]
                     step++
                     delay(165L)
-                    elapsedMs += 165L
+                    if (allowSleep) elapsedMs += 165L
                 }
 
                 activeSheetRes = R.drawable.pet_maid_sleep
@@ -171,10 +188,7 @@ fun JingjingPetAvatar(
     }
 
     val sheetBitmap: ImageBitmap? = remember(activeSheetRes) {
-        runCatching {
-            val opts = BitmapFactory.Options().apply { inScaled = false }
-            BitmapFactory.decodeResource(context.resources, activeSheetRes, opts)?.asImageBitmap()
-        }.getOrNull()
+        JingjingSheetCache.get(context.resources, activeSheetRes)
     }
 
     Box(

@@ -4,11 +4,13 @@ import { Database } from "bun:sqlite";
 import { type BookKey, getLedgerDir } from "./engine";
 
 export const FINANCE_MEMORY_SECTIONS = [
-  { key: "profile", title: "Profile", label: "个人与家庭概况", limit: 6 },
-  { key: "accounts_and_rules", title: "Accounts And Rules", label: "账户习惯与记账口径", limit: 8 },
-  { key: "income_and_career", title: "Income And Career", label: "收入结构与职业背景", limit: 5 },
-  { key: "goals_and_risk", title: "Goals And Risk", label: "理财目标与风险偏好", limit: 6 },
-  { key: "milestones", title: "Milestones", label: "关键财务节点", limit: 8 }
+  { key: "persona", title: "Persona", label: "人格与相处默契", limit: 15 },
+  { key: "experiences", title: "Experiences", label: "共同经历与踩坑教训", limit: 25 },
+  { key: "profile", title: "Profile", label: "个人与家庭概况", limit: 12 },
+  { key: "accounts_and_rules", title: "Accounts And Rules", label: "账户习惯与记账口径", limit: 20 },
+  { key: "income_and_career", title: "Income And Career", label: "收入结构与职业背景", limit: 10 },
+  { key: "goals_and_risk", title: "Goals And Risk", label: "理财目标与风险偏好", limit: 12 },
+  { key: "milestones", title: "Milestones", label: "关键财务节点", limit: 20 }
 ] as const;
 
 export type FinanceMemorySectionKey = (typeof FINANCE_MEMORY_SECTIONS)[number]["key"];
@@ -19,6 +21,29 @@ export interface UserMemoryEntry {
 }
 
 export type UserMemorySections = Record<FinanceMemorySectionKey, UserMemoryEntry[]>;
+
+export interface AiSessionFactSyncDto {
+  id: string;
+  sourceId: string;
+  factDate: string;
+  factKind: string; // lesson | experience | persona | decision | event
+  text: string;
+  entitiesJson?: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number | null;
+}
+
+export interface AiWikiPageSyncDto {
+  pageKey: string; // e.g. persona/jingjing, lessons/bookkeeping-mistakes, topics/insurance
+  type: string; // persona | lesson | topic | project
+  title: string;
+  aliasesJson?: string;
+  summary: string;
+  body: string;
+  updatedAt: number;
+  deletedAt?: number | null;
+}
 
 export interface UserMemorySnapshotDto {
   version: number;
@@ -66,6 +91,8 @@ export interface AiMemorySyncRequest {
   since?: number;
   sessions?: AiSessionSyncDto[];
   userMemory?: UserMemorySyncPayload | null;
+  facts?: AiSessionFactSyncDto[];
+  wikiPages?: AiWikiPageSyncDto[];
 }
 
 export interface AiMemorySyncResponse {
@@ -78,10 +105,14 @@ export interface AiMemorySyncResponse {
     sections: UserMemorySections;
     snapshots: UserMemorySnapshotDto[];
   };
+  facts: AiSessionFactSyncDto[];
+  wikiPages: AiWikiPageSyncDto[];
 }
 
 export function emptyFinanceMemorySections(): UserMemorySections {
   return {
+    persona: [],
+    experiences: [],
     profile: [],
     accounts_and_rules: [],
     income_and_career: [],
@@ -254,6 +285,37 @@ function getAiMemoryDb(book: BookKey): Database {
       reason TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS ai_session_facts (
+      id TEXT PRIMARY KEY,
+      source_id TEXT NOT NULL DEFAULT '',
+      fact_date TEXT NOT NULL,
+      fact_kind TEXT NOT NULL DEFAULT 'experience',
+      text TEXT NOT NULL,
+      entities_json TEXT NOT NULL DEFAULT '[]',
+      text_tokens TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      deleted_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_facts_updated ON ai_session_facts(updated_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_facts_kind ON ai_session_facts(fact_kind);
+
+    CREATE TABLE IF NOT EXISTS ai_wiki_pages (
+      page_key TEXT PRIMARY KEY,
+      type TEXT NOT NULL DEFAULT 'topic',
+      title TEXT NOT NULL,
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      summary TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      heading_tokens TEXT NOT NULL DEFAULT '',
+      body_tokens TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL,
+      deleted_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_wiki_updated ON ai_wiki_pages(updated_at);
   `);
 
   dbCache.set(dbPath, db);
@@ -262,12 +324,73 @@ function getAiMemoryDb(book: BookKey): Database {
 
 function writeUserMemoryMarkdownFile(book: BookKey, sections: UserMemorySections, version: number): void {
   try {
-    const filePath = path.join(memoryDirForBook(book), "user-memory.md");
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, renderFinanceMemoryMarkdown(sections, version), "utf8");
-    fs.renameSync(tmp, filePath);
+    const md = renderFinanceMemoryMarkdown(sections, version);
+    const rootDir = memoryDirForBook(book);
+    // Keep legacy user-memory.md AND Linger-aligned memory/me/memory.md
+    for (const target of [
+      path.join(rootDir, "user-memory.md"),
+      path.join(rootDir, "memory", "me", "memory.md")
+    ]) {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const tmp = `${target}.tmp`;
+      fs.writeFileSync(tmp, md, "utf8");
+      fs.renameSync(tmp, target);
+    }
   } catch {
     // Non-fatal: SQLite remains source of truth
+  }
+}
+
+function writeWikiMarkdownFiles(book: BookKey, pages: AiWikiPageSyncDto[]): void {
+  try {
+    const wikiRoot = path.join(memoryDirForBook(book), "wiki");
+    fs.mkdirSync(wikiRoot, { recursive: true });
+    const active = pages.filter((p) => !p.deletedAt);
+
+    for (const p of pages) {
+      const safeRel = p.pageKey.replace(/[^a-zA-Z0-9/_-]/g, "_").replace(/^\/+/, "").replace(/\.\.+/g, "_");
+      if (!safeRel) continue;
+      const mdPath = path.join(wikiRoot, `${safeRel}.md`);
+      if (p.deletedAt) {
+        if (fs.existsSync(mdPath)) fs.unlinkSync(mdPath);
+        continue;
+      }
+      fs.mkdirSync(path.dirname(mdPath), { recursive: true });
+      const frontmatter = [
+        "---",
+        'okf_version: "0.2"',
+        `type: "${p.type}"`,
+        `title: "${p.title.replace(/"/g, '\\"')}"`,
+        `updated: "${new Date(p.updatedAt).toISOString().slice(0, 10)}"`,
+        "---",
+        "",
+        `# ${p.title}`,
+        "",
+        p.summary ? `> ${p.summary}\n` : "",
+        p.body || "",
+        ""
+      ].join("\n");
+      const tmp = `${mdPath}.tmp`;
+      fs.writeFileSync(tmp, frontmatter, "utf8");
+      fs.renameSync(tmp, mdPath);
+    }
+
+    const indexLines = [
+      "---",
+      'okf_version: "0.2"',
+      'type: "index"',
+      "---",
+      "",
+      "# Jingjing Personal Finance Wiki",
+      "",
+      ...active.map((p) => `- [${p.title}](${p.pageKey}.md) (${p.type})`),
+      ""
+    ].join("\n");
+    const idxPath = path.join(wikiRoot, "index.md");
+    fs.writeFileSync(`${idxPath}.tmp`, indexLines, "utf8");
+    fs.renameSync(`${idxPath}.tmp`, idxPath);
+  } catch {
+    // Non-fatal
   }
 }
 
@@ -442,12 +565,79 @@ function loadSessionsSince(db: Database, sinceMs: number): AiSessionSyncDto[] {
   });
 }
 
+function loadFactsSince(db: Database, sinceMs: number): AiSessionFactSyncDto[] {
+  const rows = db
+    .prepare(
+      `SELECT id, source_id, fact_date, fact_kind, text, entities_json, created_at, updated_at, deleted_at
+       FROM ai_session_facts
+       WHERE updated_at > ?
+       ORDER BY fact_date DESC, updated_at DESC
+       LIMIT 1000`
+    )
+    .all(sinceMs) as {
+    id: string;
+    source_id: string;
+    fact_date: string;
+    fact_kind: string;
+    text: string;
+    entities_json: string;
+    created_at: number;
+    updated_at: number;
+    deleted_at: number | null;
+  }[];
+
+  return rows.map((r) => ({
+    id: r.id,
+    sourceId: r.source_id,
+    factDate: r.fact_date,
+    factKind: r.fact_kind,
+    text: r.text,
+    entitiesJson: r.entities_json,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    deletedAt: r.deleted_at
+  }));
+}
+
+function loadWikiPagesSince(db: Database, sinceMs: number): AiWikiPageSyncDto[] {
+  const rows = db
+    .prepare(
+      `SELECT page_key, type, title, aliases_json, summary, body, updated_at, deleted_at
+       FROM ai_wiki_pages
+       WHERE updated_at > ?
+       ORDER BY updated_at DESC
+       LIMIT 300`
+    )
+    .all(sinceMs) as {
+    page_key: string;
+    type: string;
+    title: string;
+    aliases_json: string;
+    summary: string;
+    body: string;
+    updated_at: number;
+    deleted_at: number | null;
+  }[];
+
+  return rows.map((r) => ({
+    pageKey: r.page_key,
+    type: r.type,
+    title: r.title,
+    aliasesJson: r.aliases_json,
+    summary: r.summary,
+    body: r.body,
+    updatedAt: r.updated_at,
+    deletedAt: r.deleted_at
+  }));
+}
+
 export function syncAiMemory(req: AiMemorySyncRequest, book: BookKey = "real"): AiMemorySyncResponse {
   const db = getAiMemoryDb(book);
   const serverTime = Date.now();
   const since = typeof req.since === "number" && Number.isFinite(req.since) && req.since > 0 ? req.since : 0;
 
   let wroteMemoryVersion: { sections: UserMemorySections; version: number } | null = null;
+  let touchedWiki = false;
 
   const tx = db.transaction(() => {
     // 1. Merge incoming sessions (last-write-wins by updatedAt)
@@ -572,6 +762,87 @@ export function syncAiMemory(req: AiMemorySyncRequest, book: BookKey = "real"): 
         wroteMemoryVersion = { sections: cleanSections, version: inVer };
       }
     }
+
+    // 3. Merge incoming atomic session_facts (Linger-style long-term event/lesson store)
+    const incomingFacts = Array.isArray(req.facts) ? req.facts.slice(0, 500) : [];
+    const getFact = db.prepare("SELECT updated_at FROM ai_session_facts WHERE id = ?");
+    const upsertFact = db.prepare(`
+      INSERT INTO ai_session_facts (id, source_id, fact_date, fact_kind, text, entities_json, text_tokens, created_at, updated_at, deleted_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        source_id = excluded.source_id,
+        fact_date = excluded.fact_date,
+        fact_kind = excluded.fact_kind,
+        text = excluded.text,
+        entities_json = excluded.entities_json,
+        text_tokens = excluded.text_tokens,
+        updated_at = excluded.updated_at,
+        deleted_at = excluded.deleted_at
+    `);
+    for (const f of incomingFacts) {
+      if (!f || typeof f.id !== "string" || !f.id.trim()) continue;
+      const inUpd = Number(f.updatedAt) || serverTime;
+      const existing = getFact.get(f.id) as { updated_at: number } | null;
+      if (existing && existing.updated_at >= inUpd) continue;
+      const cleanText = String(f.text || "").replace(/\s+/g, " ").trim().slice(0, 600);
+      const entitiesJson = String(f.entitiesJson || "[]").slice(0, 2000);
+      const tokens = encodeFtsTokens(tokenizeLinger(`${f.factKind || ""} ${cleanText} ${entitiesJson}`));
+      upsertFact.run(
+        f.id.trim().slice(0, 80),
+        String(f.sourceId || "").slice(0, 80),
+        String(f.factDate || new Date().toISOString().slice(0, 10)).slice(0, 16),
+        String(f.factKind || "experience").slice(0, 32),
+        cleanText,
+        entitiesJson,
+        tokens,
+        Number(f.createdAt) || inUpd,
+        inUpd,
+        f.deletedAt ? Number(f.deletedAt) : null
+      );
+    }
+
+    // 4. Merge incoming wiki pages (Linger-style structured topic/project/lesson wiki)
+    const incomingWiki = Array.isArray(req.wikiPages) ? req.wikiPages.slice(0, 200) : [];
+    const getWiki = db.prepare("SELECT updated_at FROM ai_wiki_pages WHERE page_key = ?");
+    const upsertWiki = db.prepare(`
+      INSERT INTO ai_wiki_pages (page_key, type, title, aliases_json, summary, body, heading_tokens, body_tokens, updated_at, deleted_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(page_key) DO UPDATE SET
+        type = excluded.type,
+        title = excluded.title,
+        aliases_json = excluded.aliases_json,
+        summary = excluded.summary,
+        body = excluded.body,
+        heading_tokens = excluded.heading_tokens,
+        body_tokens = excluded.body_tokens,
+        updated_at = excluded.updated_at,
+        deleted_at = excluded.deleted_at
+    `);
+    for (const w of incomingWiki) {
+      if (!w || typeof w.pageKey !== "string" || !w.pageKey.trim()) continue;
+      const inUpd = Number(w.updatedAt) || serverTime;
+      const existing = getWiki.get(w.pageKey) as { updated_at: number } | null;
+      if (existing && existing.updated_at >= inUpd) continue;
+      const title = String(w.title || w.pageKey).trim().slice(0, 120);
+      const aliasesJson = String(w.aliasesJson || "[]").slice(0, 2000);
+      const summary = String(w.summary || "").trim().slice(0, 600);
+      const body = String(w.body || "").slice(0, 30_000);
+      const hTok = encodeFtsTokens(tokenizeLinger(`${title} ${aliasesJson} ${summary}`));
+      const bTok = encodeFtsTokens(tokenizeLinger(body));
+      upsertWiki.run(
+        w.pageKey.trim().slice(0, 100),
+        String(w.type || "topic").slice(0, 24),
+        title,
+        aliasesJson,
+        summary,
+        body,
+        hTok,
+        bTok,
+        inUpd,
+        w.deletedAt ? Number(w.deletedAt) : null
+      );
+      touchedWiki = true;
+    }
   });
 
   tx();
@@ -579,12 +850,17 @@ export function syncAiMemory(req: AiMemorySyncRequest, book: BookKey = "real"): 
   if (wroteMemoryVersion) {
     writeUserMemoryMarkdownFile(book, wroteMemoryVersion.sections, wroteMemoryVersion.version);
   }
+  if (touchedWiki) {
+    writeWikiMarkdownFiles(book, loadWikiPagesSince(db, 0));
+  }
 
   return {
     ok: true,
     serverTime,
     sessions: loadSessionsSince(db, since),
-    userMemory: loadUserMemoryState(db)
+    userMemory: loadUserMemoryState(db),
+    facts: loadFactsSince(db, since),
+    wikiPages: loadWikiPagesSince(db, since)
   };
 }
 
@@ -592,6 +868,8 @@ export function exportAiMemoryForLinger(book: BookKey = "real") {
   const db = getAiMemoryDb(book);
   const sessions = loadSessionsSince(db, 0).filter((s) => !s.deletedAt);
   const userMemory = loadUserMemoryState(db);
+  const facts = loadFactsSince(db, 0).filter((f) => !f.deletedAt);
+  const wikiPages = loadWikiPagesSince(db, 0).filter((w) => !w.deletedAt);
 
   // Format compatible with `memene_wiki` / `linger-wiki-memory-demo` `conversation_ingest`
   const conversations = sessions.map((s) => {
@@ -626,9 +904,11 @@ export function exportAiMemoryForLinger(book: BookKey = "real") {
   return {
     ok: true,
     exportedAt: new Date().toISOString(),
-    format: "linger-finance-memory-v1",
+    format: "linger-finance-memory-v2",
     userMemoryMarkdown: renderFinanceMemoryMarkdown(userMemory.sections, userMemory.version),
     userMemory,
+    wikiPages,
+    facts,
     conversations
   };
 }
