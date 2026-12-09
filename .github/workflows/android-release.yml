@@ -125,7 +125,8 @@ jobs:
         shell: bash
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
-          TAG_BODY="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents)' | sed '/^[[:space:]]*$/N;/^\n$/D')"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
+          TAG_BODY="$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/N;/^\n$/D')"
           if [[ -n "${TAG_BODY}" ]]; then
             printf '%s\n' "${TAG_BODY}" > dist/RELEASE_NOTES.md
           else
