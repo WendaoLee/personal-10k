@@ -82,6 +82,7 @@ private data class TxTypeSpec(
     val code: String,
     val stdLabel: String,
     val plainLabel: String,
+    val desc: String = "",
     val icon: ImageVector = Icons.Rounded.Receipt,
     val badgeColor: Color = Color(0xFF007AFF),
     val needsCategory: Boolean = true,
@@ -96,11 +97,11 @@ private val PRIMARY_TYPES = listOf(
 )
 
 private val MORE_TYPES = listOf(
-    TxTypeSpec("debt_repay", "偿还负债", "还债", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
-    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
-    TxTypeSpec("reimburse_get", "应收回款", "报销回款", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
-    TxTypeSpec("mtm_stock", "股票市值重估", "股票市值重估", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = true, needsPayAccount = false, allowNegative = true),
-    TxTypeSpec("mtm_ins", "保单市值重估", "保单估值重估", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = true, needsPayAccount = false, allowNegative = true)
+    TxTypeSpec("debt_repay", "偿还负债", "还债", "还信用卡、分期或个人借款", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
+    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", "先替公司或他人垫付，后续收回", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
+    TxTypeSpec("reimburse_get", "应收回款", "报销回款", "收到此前垫付的报销款项", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
+    TxTypeSpec("mtm_stock", "股票市值重估", "股票市值更新", "按当前持仓总市值自动算浮盈亏", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = true, needsPayAccount = false, allowNegative = true),
+    TxTypeSpec("mtm_ins", "保单市值重估", "保单估值更新", "按当前现金价值更新保单浮盈亏", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = true, needsPayAccount = false, allowNegative = true)
 )
 
 private data class PickerAccount(
@@ -272,16 +273,17 @@ fun RecordScreen(
     )
 
     val catRoleLabel = when (selectedType.code) {
-        "income" -> "收入"
-        "transfer" -> "转入"
-        "debt_repay" -> "负债"
-        "mtm_stock", "mtm_ins" -> "标的"
-        else -> "分类"
+        "income" -> "收入类型"
+        "transfer" -> "转入账户"
+        "debt_repay" -> "还款负债"
+        "mtm_stock", "mtm_ins" -> "重估账户"
+        else -> if (plainTerm) "消费分类" else "费用科目"
     }
     val payRoleLabel = when (selectedType.code) {
-        "income", "reimburse_get" -> "收款"
-        "transfer", "debt_repay" -> "转出"
-        else -> "账户"
+        "income", "reimburse_get" -> "收款账户"
+        "transfer" -> "转出账户"
+        "debt_repay" -> "付款账户"
+        else -> "支付账户"
     }
 
     // --- Modal Bottom Sheets (Full-width iOS Grouped Lists, Zero Truncation) ---
@@ -299,7 +301,7 @@ fun RecordScreen(
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("专项复式记账", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
+                Text("更多记账类型", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
                 AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                     MORE_TYPES.forEachIndexed { idx, spec ->
                         Row(
@@ -311,18 +313,28 @@ fun RecordScreen(
                                     if (!spec.allowNegative && expr.startsWith("-")) expr = expr.removePrefix("-")
                                     showMoreTypesSheet = false
                                 }
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             AppleIconBadge(spec.icon, spec.badgeColor, size = 34.dp, cornerRadius = 9.dp)
-                            Text(
-                                text = if (plainTerm) spec.plainLabel else spec.stdLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.ink,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (plainTerm) spec.plainLabel else spec.stdLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.ink
+                                )
+                                if (spec.desc.isNotBlank()) {
+                                    Text(
+                                        text = spec.desc,
+                                        fontSize = 12.sp,
+                                        color = palette.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             if (selectedType.code == spec.code) {
                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                             }
@@ -456,7 +468,7 @@ fun RecordScreen(
                         hasManualPayPick = false
                         onOpenAccountOrder()
                     }) {
-                        Text("拖拽排序", fontWeight = FontWeight.SemiBold)
+                        Text("调整顺序", fontWeight = FontWeight.SemiBold)
                     }
                 }
                 AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
@@ -690,6 +702,15 @@ fun RecordScreen(
                         textAlign = TextAlign.Center
                     )
                 }
+            } else if (selectedType.code == "transfer" && selectedCat == selectedPay) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "转出与转入账户相同，请更换其中一个",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.warn,
+                    textAlign = TextAlign.Center
+                )
             } else if (expr.contains("+") || expr.drop(1).contains("-")) {
                 evaluated?.let { v ->
                     Spacer(Modifier.height(4.dp))

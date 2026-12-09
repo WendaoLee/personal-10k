@@ -182,7 +182,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showUnbindDialog = false },
             title = { Text("解除此设备绑定？") },
-            text = { Text("将清除本机 Keystore 中的服务器地址与设备令牌；尚未同步的本地离线记账仍会完整保存在 SQLite 中。") },
+            text = { Text("解绑后会断开当前服务器连接；手机上尚未上传的离线记录不会丢失，重新绑定即可继续同步。") },
             confirmButton = {
                 TextButton(onClick = { showUnbindDialog = false; onUnbind() }) {
                     Text("确认解绑", color = palette.negative)
@@ -248,7 +248,7 @@ fun SettingsScreen(
                         val doneMb = String.format(Locale.US, "%.2f", updateState.downloadedBytes / (1024.0 * 1024.0))
                         val totalMb = String.format(Locale.US, "%.2f", updateState.totalBytes / (1024.0 * 1024.0))
                         Text(
-                            text = "正在下载并实时校验... $doneMb / $totalMb MB (${(updateState.progress * 100).toInt()}%)",
+                            text = "正在下载安装包... $doneMb / $totalMb MB (${(updateState.progress * 100).toInt()}%)",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.ink2
                         )
@@ -308,8 +308,18 @@ fun SettingsScreen(
                     Text(
                         text = credentials?.serverUrl ?: "未绑定服务器",
                         style = MaterialTheme.typography.bodySmall,
-                        color = palette.ink2
+                        color = palette.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (!lastSyncTime.isNullOrBlank()) {
+                        val friendlySync = lastSyncTime.replace('T', ' ').substringBefore('.').removeSuffix("Z")
+                        Text(
+                            text = "上次同步：$friendlySync",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.ink3
+                        )
+                    }
                     if (authExpired || pendingCount > 0) {
                         Text(
                             text = if (authExpired) "授权已过期，请重新扫码配对" else "有 $pendingCount 笔记录待上传",
@@ -383,8 +393,9 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.AutoAwesome,
                     badgeColor = palette.purple,
-                    title = "AI 助手 (DeepSeek)",
-                    trailingText = if (aiConfig.isConfigured) "已配置" else "未配置",
+                    title = "鲸鲸 AI 设置",
+                    subtitle = "配置 DeepSeek 密钥与朗读声音",
+                    trailingText = if (aiConfig.isConfigured) "已配置" else "去填写",
                     showChevron = true,
                     onClick = { showAiConfigSheet = true }
                 )
@@ -393,6 +404,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Reorder,
                     badgeColor = palette.teal,
                     title = "账户默认顺序",
+                    subtitle = "排在第一位的账户记账时默认选中",
                     trailingText = defaultAccountName,
                     showChevron = true,
                     onClick = onOpenAccountOrder
@@ -407,7 +419,8 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Translate,
                     badgeColor = palette.indigo,
-                    title = "生活白话术语",
+                    title = "使用白话术语",
+                    subtitle = "把「股东权益」「利润表」等会计词换成日常用语",
                     checked = plainTerm,
                     onCheckedChange = { onTogglePlainTerm() }
                 )
@@ -415,7 +428,8 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     icon = Icons.Rounded.VisibilityOff,
                     badgeColor = palette.accent,
-                    title = "隐私金额遮罩",
+                    title = "隐藏金额",
+                    subtitle = "用 **** 遮挡所有数字，方便在公共场合查看",
                     checked = masked,
                     onCheckedChange = { onToggleMask() }
                 )
@@ -444,12 +458,13 @@ fun SettingsScreen(
 
         // Data Ownership & Security
         Column {
-            AppleSectionHeader("设备与数据自主")
+            AppleSectionHeader("数据与设备")
             AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                 SettingsActionRow(
                     icon = Icons.Rounded.Download,
                     badgeColor = palette.positive,
-                    title = "导出本地备份",
+                    title = "导出账本文件",
+                    subtitle = "保存为 .beancount 纯文本备份",
                     showChevron = true,
                     onClick = { exportLauncher.launch("personal-10k-mobile-${LocalDate.now()}.beancount") }
                 )
@@ -458,6 +473,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.QrCodeScanner,
                     badgeColor = palette.teal,
                     title = "重新扫码配对",
+                    subtitle = "更换服务器或重新授权本设备",
                     showChevron = true,
                     onClick = { showScanner = true }
                 )
@@ -465,7 +481,7 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.CloudDone,
                     badgeColor = palette.accent,
-                    title = "设备 ID",
+                    title = "设备编号",
                     trailingText = credentials?.deviceId ?: "—",
                     showChevron = false,
                     onClick = {}
@@ -475,6 +491,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.LinkOff,
                     badgeColor = palette.negative,
                     title = "解除设备绑定",
+                    subtitle = "断开服务器连接，本地离线记录不会丢失",
                     titleColor = palette.negative,
                     showChevron = false,
                     onClick = { showUnbindDialog = true }
@@ -491,6 +508,7 @@ private fun SettingsSwitchRow(
     icon: ImageVector,
     badgeColor: Color,
     title: String,
+    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -503,12 +521,21 @@ private fun SettingsSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AppleIconBadge(icon, badgeColor)
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.ink,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.ink
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = palette.ink3
+                )
+            }
+        }
         AppleToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -518,6 +545,7 @@ private fun SettingsActionRow(
     icon: ImageVector,
     badgeColor: Color,
     title: String,
+    subtitle: String? = null,
     trailingText: String? = null,
     titleColor: Color? = null,
     showChevron: Boolean = true,
@@ -533,17 +561,28 @@ private fun SettingsActionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AppleIconBadge(icon, badgeColor)
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = titleColor ?: palette.ink,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = titleColor ?: palette.ink
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = palette.ink3
+                )
+            }
+        }
         if (!trailingText.isNullOrBlank()) {
             Text(
                 text = trailingText,
                 style = MaterialTheme.typography.bodySmall,
-                color = palette.ink2
+                color = palette.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         if (showChevron) {

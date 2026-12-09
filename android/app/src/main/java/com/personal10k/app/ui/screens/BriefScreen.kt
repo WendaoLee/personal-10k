@@ -153,8 +153,8 @@ fun BriefScreen(
     if (showReopenConfirm) {
         AlertDialog(
             onDismissRequest = { showReopenConfirm = false },
-            title = { Text("撤销最近一次冻结？") },
-            text = { Text("将解除最近一次结算锁定并移除该期自动写入的余额快照校验文件，之后可补录或修改历史流水。") },
+            title = { Text("撤销最近一次账期冻结？") },
+            text = { Text("将解除最近一次结算锁定，之后可以重新补录或修改该账期内的流水。") },
             confirmButton = {
                 TextButton(
                     enabled = !isMutating,
@@ -227,15 +227,22 @@ fun BriefScreen(
                     }
                 }
 
-                Text("主动结算冻结", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
+                Text("结算与冻结历史账期", style = MaterialTheme.typography.titleMedium, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
 
                 AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
+                    Text(
+                        text = "冻结后会锁定截止日及之前的流水并生成余额快照，防止误改历史账目。",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = palette.ink2
+                    )
+                    Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("当前冻结至", fontSize = 14.sp, color = palette.ink2)
+                        Text("已冻结至", fontSize = 14.sp, color = palette.ink2)
                         Text(
                             text = snapshot.closedThrough ?: "尚未冻结",
                             style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
@@ -285,7 +292,7 @@ fun BriefScreen(
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(13.dp)
                     ) {
-                        Text(if (isMutating) "正在冻结并写入快照..." else "执行结算冻结", fontWeight = FontWeight.SemiBold)
+                        Text(if (isMutating) "正在冻结并保存快照..." else "冻结该账期", fontWeight = FontWeight.SemiBold)
                     }
                     if (snapshot.closedThrough != null) {
                         Spacer(Modifier.height(8.dp))
@@ -343,10 +350,10 @@ fun BriefScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("暂无本地财报缓存", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                Text("暂无本地财报数据", style = MaterialTheme.typography.titleMedium, color = palette.ink)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "下拉刷新即可同步完整 String Diagram 与 5 张 Form 10-K 报表。",
+                    "下拉刷新即可同步资金流向图与完整财务报表。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.ink3
                 )
@@ -394,17 +401,25 @@ fun BriefScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = t("股东权益 · 净资产", "当前净身家"),
+                                text = t("净资产 · 股东权益", "当前净身家"),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.ink2
                             )
+                            val balanced = snapshot.valid && snapshot.maxDiff == 0.0
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (snapshot.valid && snapshot.maxDiff == 0.0) palette.positive else palette.warn)
-                            )
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background((if (balanced) palette.positive else palette.warn).copy(alpha = 0.12f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (balanced) "已平账" else "有差额",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (balanced) palette.positive else palette.warn
+                                )
+                            }
                         }
 
                         val activeOpt = snapshot.periods.firstOrNull { it.key == snapshot.activePeriodKey }
@@ -456,7 +471,7 @@ fun BriefScreen(
                         VerticalHairline(palette.border)
                         EditorialStat(t("总负债", "总欠款"), MoneyFmt.wan(k.totalLiab, masked), palette.negative, Modifier.weight(1f).padding(start = 12.dp))
                         VerticalHairline(palette.border)
-                        EditorialStat(t("流动净钱", "可动用"), MoneyFmt.wan(k.liquidNetFinancial, masked), palette.accent, Modifier.weight(1f).padding(start = 12.dp))
+                        EditorialStat(t("净流动资金", "可用活钱"), MoneyFmt.wan(k.liquidNetFinancial, masked), palette.accent, Modifier.weight(1f).padding(start = 12.dp))
                     }
                 }
             }
@@ -479,8 +494,8 @@ fun BriefScreen(
                 item(key = "mode_switch") {
                     AppleSegmentedBar(
                         items = listOf(
-                            "10K" to "Form 10-K 主表",
-                            "ACCOUNTS" to t("科目明细分布", "账户余额明细")
+                            "10K" to t("五张财报 (10-K)", "收支与家底表"),
+                            "ACCOUNTS" to t("资产负债明细", "各账户余额")
                         ),
                         selectedKey = overviewMode,
                         onSelect = { overviewMode = it }

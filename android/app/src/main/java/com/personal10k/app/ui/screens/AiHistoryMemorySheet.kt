@@ -167,10 +167,10 @@ fun AiHistoryMemorySheet(
         val fmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US) }
         AlertDialog(
             onDismissRequest = { showSnapshotsDialog = false },
-            title = { Text("记忆版本快照（最近 30 版）", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("历史记忆版本（最近 30 次）", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 if (snapshots.isEmpty()) {
-                    Text("暂无可回滚的历史快照", fontSize = 14.sp, color = palette.ink2)
+                    Text("暂无历史版本", fontSize = 14.sp, color = palette.ink2)
                 } else {
                     LazyColumn(
                         modifier = Modifier.heightIn(max = 320.dp),
@@ -206,7 +206,7 @@ fun AiHistoryMemorySheet(
                                     }
                                 }
                                 Text(
-                                    text = if (snap.version == userMemory.version) "当前" else "回滚",
+                                    text = if (snap.version == userMemory.version) "当前" else "恢复",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = if (snap.version == userMemory.version) palette.ink3 else palette.accent
@@ -246,7 +246,7 @@ fun AiHistoryMemorySheet(
                 AppleSegmentedBar(
                     items = listOf(
                         "history" to "对话历史 (${sessions.size})",
-                        "memory" to "鲸鲸记忆"
+                        "memory" to "财务记忆"
                     ),
                     selectedKey = selectedTab,
                     onSelect = { selectedTab = it },
@@ -377,7 +377,7 @@ fun AiHistoryMemorySheet(
                                 .weight(1f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("暂无历史对话，发消息后会自动保存在本机并同步服务器", fontSize = 13.5.sp, color = palette.ink3)
+                            Text("暂无历史对话，聊天后会自动保存并同步到服务器", fontSize = 13.5.sp, color = palette.ink3)
                         }
                     } else {
                         val grouped = remember(sessions) { sessions.groupBy { it.sessionDate } }
@@ -452,7 +452,7 @@ fun AiHistoryMemorySheet(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "${sess.turnCount} 轮对话" + if (sess.memoryDistilledAt != null) " · 已沉淀" else "",
+                                                text = "${sess.turnCount} 轮对话" + if (sess.memoryDistilledAt != null) " · 已提取记忆" else "",
                                                 fontSize = 11.5.sp,
                                                 color = palette.ink3
                                             )
@@ -472,11 +472,11 @@ fun AiHistoryMemorySheet(
                                                 ) {
                                                     if (isDistilling) {
                                                         CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = palette.accent)
-                                                        Text("沉淀中", fontSize = 12.sp, color = palette.accent)
+                                                        Text("提取中", fontSize = 12.sp, color = palette.accent)
                                                     } else {
                                                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(13.dp))
                                                         Text(
-                                                            text = if (sess.memoryDistilledAt != null) "重新沉淀" else "沉淀记忆",
+                                                            text = if (sess.memoryDistilledAt != null) "更新记忆" else "提取记忆",
                                                             fontSize = 12.sp,
                                                             color = palette.accent,
                                                             fontWeight = FontWeight.Medium
@@ -500,9 +500,11 @@ fun AiHistoryMemorySheet(
                     }
                 }
             } else {
-                // Tab 2: Finance-Specialized Linger User Memory (5 sections + capacity + snapshots + export)
+                // Tab 2: Finance-Specialized User Memory (5 sections + capacity + snapshots + export)
                 val cap = remember(userMemory) { UserMemoryEngine.measureCapacity(userMemory.sections, userMemory.version) }
+                val totalEntries = remember(userMemory) { userMemory.sections.values.sumOf { it.size } }
                 val progress = (cap.currentBytes.toFloat() / cap.targetBytes.toFloat()).coerceIn(0f, 1f)
+                val pct = (progress * 100f).toInt()
 
                 Column(
                     modifier = Modifier
@@ -518,7 +520,7 @@ fun AiHistoryMemorySheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "记忆版本 v${userMemory.version} · ${String.format(Locale.US, "%.1f", cap.currentBytes / 1024.0)} / 4.5 KB",
+                            text = "已记住 $totalEntries 条 · 容量 $pct%",
                             style = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
                             color = palette.ink2
                         )
@@ -532,7 +534,7 @@ fun AiHistoryMemorySheet(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(Icons.Rounded.Restore, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
-                                Text("回滚", fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.Medium)
+                                Text("历史版本", fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.Medium)
                             }
                             Row(
                                 modifier = Modifier
@@ -549,7 +551,7 @@ fun AiHistoryMemorySheet(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.ink2, modifier = Modifier.size(13.dp))
-                                Text(if (exportCopied) "已复制导出" else "导出", fontSize = 12.sp, color = palette.ink2)
+                                Text(if (exportCopied) "已复制" else "复制备份", fontSize = 12.sp, color = palette.ink2)
                             }
                         }
                     }

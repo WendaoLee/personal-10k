@@ -555,21 +555,21 @@ fun AiChatScreen(
                         ) {
                             StarterRow(
                                 icon = Icons.Rounded.PhotoLibrary,
-                                text = "选账单截图自动识单记账",
+                                text = "选账单截图，自动识别记账",
                                 fill = softFill
                             ) {
                                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }
                             StarterRow(
                                 icon = Icons.Rounded.MicNone,
-                                text = "按住说话 · 语音口述记账",
+                                text = "按住说话，口述一笔记账",
                                 fill = softFill
                             ) {
                                 if (!isVoiceMode) toggleVoiceMode()
                             }
                             StarterRow(
                                 icon = Icons.Rounded.Description,
-                                text = "导入 PDF 账单 / 保单 OCR 解析",
+                                text = "导入 PDF 账单或保单解析",
                                 fill = softFill
                             ) {
                                 docPicker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
@@ -740,7 +740,7 @@ fun AiChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = palette.accent)
-                            Text("OCR 识别中...", fontSize = 12.sp, color = palette.accent)
+                            Text("正在识别文档...", fontSize = 12.sp, color = palette.accent)
                         }
                     }
                 }
@@ -885,10 +885,10 @@ fun AiChatScreen(
                         ) {
                             Text(
                                 text = when {
-                                    isTranscribingVoice -> "正在听写..."
+                                    isTranscribingVoice -> "正在转为文字..."
                                     isRecordingVoice && isCancellingVoice -> "松开取消发送"
-                                    isRecordingVoice -> "松开 发送语音"
-                                    else -> "按住 说话"
+                                    isRecordingVoice -> "松开发送"
+                                    else -> "按住说话"
                                 },
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1100,7 +1100,7 @@ private fun VoiceOverlayHud(
     ) {
         if (isTranscribing) {
             CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-            Text("鲸鲸正在听写...", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = Color.White)
+            Text("正在转为文字...", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = Color.White)
         } else {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1761,6 +1761,14 @@ fun AiConfigBottomSheet(
     var reasonerModel by remember(initial) { mutableStateOf(initial.reasonerModel) }
     var ttsVoice by remember(initial) { mutableStateOf(initial.ttsVoice) }
     var showKey by remember { mutableStateOf(false) }
+    var showAdvanced by remember {
+        mutableStateOf(
+            initial.baseUrl != AiConfig.DEFAULT_BASE_URL ||
+                initial.visionModel != AiConfig.DEFAULT_VISION_MODEL ||
+                initial.chatModel != AiConfig.DEFAULT_CHAT_MODEL ||
+                initial.reasonerModel != AiConfig.DEFAULT_REASONER_MODEL
+        )
+    }
 
     fun currentCfg() = AiConfig(
         apiKey = apiKey.trim(),
@@ -1801,7 +1809,7 @@ fun AiConfigBottomSheet(
                 )
                 Column {
                     Text("鲸鲸 · DeepSeek 配置", style = MaterialTheme.typography.titleMedium, color = palette.ink)
-                    Text("本机 Keystore 加密存储，直连官方接口", fontSize = 12.sp, color = palette.ink3)
+                    Text("密钥仅加密保存在本机，直接连接 DeepSeek", fontSize = 12.sp, color = palette.ink3)
                 }
             }
 
@@ -1809,14 +1817,14 @@ fun AiConfigBottomSheet(
                 value = apiKey,
                 onValueChange = { apiKey = it },
                 label = { Text("DeepSeek API Key") },
-                placeholder = { Text("sk-...") },
+                placeholder = { Text("输入以 sk- 开头的密钥") },
                 singleLine = true,
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showKey = !showKey }) {
                         Icon(
                             imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "显示或隐藏 Key"
+                            contentDescription = "显示或隐藏密钥"
                         )
                     }
                 },
@@ -1824,53 +1832,79 @@ fun AiConfigBottomSheet(
                 shape = RoundedCornerShape(14.dp)
             )
 
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = { baseUrl = it },
-                label = { Text("接口地址") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            )
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = visionModel,
-                    onValueChange = { visionModel = it },
-                    label = { Text("识图模型") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                )
-                OutlinedTextField(
-                    value = chatModel,
-                    onValueChange = { chatModel = it },
-                    label = { Text("快速对话模型") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                )
-            }
-
-            OutlinedTextField(
-                value = reasonerModel,
-                onValueChange = { reasonerModel = it },
-                label = { Text("深度思考模型") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            )
-
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("语音朗读音色 (TTS)", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.ink2)
+                Text("朗读声音", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.ink2)
                 AppleSegmentedBar(
                     items = listOf(
-                        "stella" to "女声 (Stella)",
-                        "tide" to "男声 (Tide)"
+                        "stella" to "女声 · Stella",
+                        "tide" to "男声 · Tide"
                     ),
                     selectedKey = ttsVoice,
                     onSelect = { ttsVoice = it }
                 )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showAdvanced = !showAdvanced }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "高级模型设置（默认官方，一般无需修改）",
+                    fontSize = 12.5.sp,
+                    color = palette.ink2
+                )
+                Icon(
+                    imageVector = if (showAdvanced) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = palette.ink3,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = showAdvanced) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it },
+                        label = { Text("接口地址") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = visionModel,
+                            onValueChange = { visionModel = it },
+                            label = { Text("识图模型") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        OutlinedTextField(
+                            value = chatModel,
+                            onValueChange = { chatModel = it },
+                            label = { Text("快速对话模型") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = reasonerModel,
+                        onValueChange = { reasonerModel = it },
+                        label = { Text("深度思考模型") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
             }
 
             if (!testResult.isNullOrBlank()) {
@@ -1920,6 +1954,18 @@ private fun EditAiDraftSheet(
     val needsCategory = draft.type !in setOf("reimburse_pay", "reimburse_get", "mtm_stock", "mtm_ins")
     val needsPay = draft.type !in setOf("mtm_stock", "mtm_ins")
     val allowNeg = draft.type in setOf("mtm_stock", "mtm_ins")
+    val catRoleLabel = when (draft.type) {
+        "income" -> "收入类型"
+        "transfer" -> "转入账户"
+        "debt_repay" -> "还款负债"
+        else -> "消费分类"
+    }
+    val payRoleLabel = when (draft.type) {
+        "income", "reimburse_get" -> "收款账户"
+        "transfer" -> "转出账户"
+        "debt_repay" -> "付款账户"
+        else -> "支付账户"
+    }
 
     var date by remember(draft) { mutableStateOf(runCatching { LocalDate.parse(draft.date) }.getOrDefault(LocalDate.now())) }
     var amtText by remember(draft) { mutableStateOf(String.format(Locale.US, "%.2f", draft.amount)) }
@@ -1995,7 +2041,7 @@ private fun EditAiDraftSheet(
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(if (mode == "CAT") "选择科目" else "选择账户", style = MaterialTheme.typography.titleMedium, color = palette.ink)
+                Text(if (mode == "CAT") "选择$catRoleLabel" else "选择$payRoleLabel", style = MaterialTheme.typography.titleMedium, color = palette.ink)
                 AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                     LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                         itemsIndexed(list, key = { _, it -> it.account }) { idx, acc ->
@@ -2080,7 +2126,7 @@ private fun EditAiDraftSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AccountBadge(account = category, name = cleanAcc(category), size = 28.dp, cornerRadius = 8.dp)
-                        Text(if (draft.type == "transfer") "转入" else "科目", fontSize = 14.sp, color = palette.ink2)
+                        Text(catRoleLabel, fontSize = 14.sp, color = palette.ink2)
                         Text(cleanAcc(category), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.ink, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
                     }
@@ -2096,7 +2142,7 @@ private fun EditAiDraftSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AccountBadge(account = payAccount, name = cleanAcc(payAccount), size = 28.dp, cornerRadius = 8.dp)
-                        Text(if (draft.type == "transfer") "转出" else "账户", fontSize = 14.sp, color = palette.ink2)
+                        Text(payRoleLabel, fontSize = 14.sp, color = palette.ink2)
                         Text(cleanAcc(payAccount), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.ink, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
                     }

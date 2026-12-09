@@ -489,7 +489,7 @@ class DeepSeekClient {
                     "search_transactions" -> "正在检索本地流水..."
                     "search_past_conversations" -> "正在翻阅历史对话..."
                     "read_past_conversation" -> "正在查看历史对话细节..."
-                    "propose_entries" -> "正在校验记账草稿..."
+                    "propose_entries" -> "正在生成入账预览..."
                     else -> "正在处理..."
                 }
                 onProgress(allReasoning.toString(), roundContent, toolStatus)
@@ -737,7 +737,7 @@ $transcript
         client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IOException(extractApiError(raw, "记忆沉淀请求失败 (HTTP ${resp.code})"))
+                throw IOException(extractApiError(raw, "记忆提取请求失败 (HTTP ${resp.code})"))
             }
             val content = JSONObject(raw)
                 .optJSONArray("choices")?.optJSONObject(0)
@@ -1122,7 +1122,7 @@ $staticAccounts$memBlock
             val dupPending = unsynced.any { it.date == date && abs(abs(it.amount) - abs(amount)) < 0.01 }
             val dupHint = if (dupSynced || dupPending) "账本当日已有同金额记录" else null
             val frozenWarn = if (!closedThrough.isNullOrBlank() && date <= closedThrough) {
-                "日期位于已冻结账期 (<= $closedThrough)"
+                "该日期在已冻结账期内（截止 $closedThrough），无法直接入账"
             } else null
 
             out.add(

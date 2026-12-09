@@ -194,6 +194,7 @@ fun LedgerScreen(
     syncedTxs: List<SyncedTxEntity>,
     accounts: List<AccountCacheEntity>,
     accountOrder: List<String>,
+    plainTerm: Boolean,
     masked: Boolean,
     isSyncing: Boolean,
     isMutating: Boolean,
@@ -267,6 +268,7 @@ fun LedgerScreen(
             target = target,
             accounts = accounts,
             accountOrder = accountOrder,
+            plainTerm = plainTerm,
             isSaving = isMutating,
             onDismiss = { editTarget = null },
             onSave = { newDate, newAmt, newCat, newPay, newPayee, newMemo ->
@@ -332,9 +334,9 @@ fun LedgerScreen(
             val directionLabel = when (tx.direction) {
                 "income" -> "收入入账"
                 "expense" -> "日常支出"
-                "oci" -> "市值重估 OCI"
+                "oci" -> if (plainTerm) "市值更新" else "市值重估 (OCI)"
                 "opening" -> "期初建账"
-                else -> "内部划转"
+                else -> if (plainTerm) "账户互转" else "内部划转"
             }
 
             Column(
@@ -411,7 +413,7 @@ fun LedgerScreen(
 
                 AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
                     Text(
-                        text = "复式分录明细 (借 DR / 贷 CR)",
+                        text = if (plainTerm) "记账明细（资金去向与来源）" else "复式分录明细 (借 DR / 贷 CR)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.ink2
@@ -441,7 +443,7 @@ fun LedgerScreen(
                         }
                     } else {
                         PostingSideHeader(
-                            badge = "借方 DR",
+                            badge = if (plainTerm) "借方 · 去向/增加" else "借方 DR",
                             count = drList.size,
                             subtotal = MoneyFmt.amount(drSum, masked),
                             badgeColor = palette.accent,
@@ -469,7 +471,7 @@ fun LedgerScreen(
                         Spacer(Modifier.height(14.dp))
 
                         PostingSideHeader(
-                            badge = "贷方 CR",
+                            badge = if (plainTerm) "贷方 · 来源/减少" else "贷方 CR",
                             count = crList.size,
                             subtotal = MoneyFmt.amount(crSum, masked),
                             badgeColor = palette.ink2,
@@ -573,7 +575,7 @@ fun LedgerScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (isRejected) "同步校验未通过" else "本机待同步记录",
+                    text = if (isRejected) "上传校验未通过" else "待同步到服务器",
                     style = MaterialTheme.typography.titleMedium,
                     color = if (isRejected) palette.negative else palette.ink
                 )
@@ -838,6 +840,7 @@ private fun EditTransactionSheet(
     target: EditTarget,
     accounts: List<AccountCacheEntity>,
     accountOrder: List<String>,
+    plainTerm: Boolean,
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onSave: (
@@ -853,6 +856,18 @@ private fun EditTransactionSheet(
     val needsCategory = target.type !in setOf("reimburse_pay", "reimburse_get", "mtm_stock", "mtm_ins")
     val needsPay = target.type !in setOf("mtm_stock", "mtm_ins")
     val allowNeg = target.type in setOf("mtm_stock", "mtm_ins")
+    val catRoleLabel = when (target.type) {
+        "income" -> "收入类型"
+        "transfer" -> "转入账户"
+        "debt_repay" -> "还款负债"
+        else -> if (plainTerm) "消费分类" else "费用科目"
+    }
+    val payRoleLabel = when (target.type) {
+        "income", "reimburse_get" -> "收款账户"
+        "transfer" -> "转出账户"
+        "debt_repay" -> "付款账户"
+        else -> "支付账户"
+    }
 
     var date by remember(target) { mutableStateOf(runCatching { LocalDate.parse(target.date) }.getOrDefault(LocalDate.now())) }
     var amtText by remember(target) { mutableStateOf(String.format(Locale.US, "%.2f", target.amount)) }
@@ -931,7 +946,7 @@ private fun EditTransactionSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (mode == "CAT") "选择科目" else "选择账户",
+                    text = if (mode == "CAT") "选择$catRoleLabel" else "选择$payRoleLabel",
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.ink,
                     modifier = Modifier.padding(start = 6.dp)
@@ -1036,7 +1051,7 @@ private fun EditTransactionSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AccountBadge(account = category, name = cleanAccName(category), size = 28.dp, cornerRadius = 8.dp)
-                        Text("科目", fontSize = 14.sp, color = palette.ink2)
+                        Text(catRoleLabel, fontSize = 14.sp, color = palette.ink2)
                         Text(
                             text = cleanAccName(category),
                             fontSize = 15.sp,
@@ -1061,7 +1076,7 @@ private fun EditTransactionSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AccountBadge(account = payAccount, name = cleanAccName(payAccount), size = 28.dp, cornerRadius = 8.dp)
-                        Text("账户", fontSize = 14.sp, color = palette.ink2)
+                        Text(payRoleLabel, fontSize = 14.sp, color = palette.ink2)
                         Text(
                             text = cleanAccName(payAccount),
                             fontSize = 15.sp,

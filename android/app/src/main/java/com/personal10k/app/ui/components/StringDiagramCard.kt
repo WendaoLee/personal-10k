@@ -87,36 +87,43 @@ fun StringDiagramCard(
     fun t(std: String, plain: String) = if (plainTerm) plain else std
 
     AppleCard(modifier = modifier, cornerRadius = 22.dp, padding = 16.dp) {
-        // Minimalist Apple Header with crisp Icon-Only Actions
+        // Self-evident header with concise action labels
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "String Diagram",
-                style = MaterialTheme.typography.titleMedium,
-                fontSize = 15.5.sp,
-                color = palette.ink
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = t("五表勾稽图", "资金流向图"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 15.5.sp,
+                    color = palette.ink
+                )
+                Text(
+                    text = if (active == null) "点任意卡片可筛选下方报表" else "已聚焦选中报表，可点右侧展开",
+                    fontSize = 11.5.sp,
+                    color = palette.ink3
+                )
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (active != null) {
-                    SmallIconPill(
+                    SmallActionPill(
                         icon = Icons.Rounded.RestartAlt,
-                        contentDescription = "重置节点选择",
+                        label = "全部",
                         highlighted = false,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectNode(null)
                         }
                     )
-                    SmallIconPill(
+                    SmallActionPill(
                         icon = Icons.Rounded.TableChart,
-                        contentDescription = "展开 10-K 报表",
+                        label = "明细",
                         highlighted = true,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -124,9 +131,9 @@ fun StringDiagramCard(
                         }
                     )
                 }
-                SmallIconPill(
+                SmallActionPill(
                     icon = Icons.Rounded.Fullscreen,
-                    contentDescription = "横屏全屏查看",
+                    label = "横屏",
                     highlighted = false,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -178,26 +185,35 @@ fun StringDiagramCard(
 }
 
 @Composable
-private fun SmallIconPill(
+private fun SmallActionPill(
     icon: ImageVector,
-    contentDescription: String,
+    label: String,
     highlighted: Boolean,
     onClick: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
-    Box(
+    Row(
         modifier = Modifier
-            .size(30.dp)
-            .clip(CircleShape)
+            .height(28.dp)
+            .clip(RoundedCornerShape(999.dp))
             .background(if (highlighted) palette.accentSoft else palette.canvas)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = label,
             tint = if (highlighted) palette.accent else palette.ink2,
-            modifier = Modifier.size(17.dp)
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (highlighted) palette.accent else palette.ink2,
+            maxLines = 1
         )
     }
 }

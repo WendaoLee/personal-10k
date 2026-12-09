@@ -213,36 +213,36 @@ private fun FullscreenDiagramScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "String Diagram",
+                    text = t("五表勾稽图", "资金流向图"),
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.ink
                 )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (selectedNode != null) {
-                        CircleIconAction(
+                        PillLabelAction(
                             icon = Icons.Rounded.TableChart,
-                            contentDescription = "查看 10-K 报表",
+                            label = "看明细",
                             highlighted = true,
                             onClick = { sheetNode = selectedNode }
                         )
                     }
                     if (scale != 1f || offsetX != 0f || offsetY != 0f || selectedNode != null) {
-                        CircleIconAction(
+                        PillLabelAction(
                             icon = Icons.Rounded.RestartAlt,
-                            contentDescription = "重置视图",
+                            label = "重置",
                             highlighted = false,
                             onClick = {
                                 scale = 1f; offsetX = 0f; offsetY = 0f; selectedNode = null
                             }
                         )
                     }
-                    CircleIconAction(
+                    PillLabelAction(
                         icon = Icons.Rounded.Translate,
-                        contentDescription = "切换术语",
+                        label = if (plainTerm) "白话" else "专业",
                         highlighted = plainTerm,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -251,16 +251,16 @@ private fun FullscreenDiagramScreen(
                     )
                     CircleIconAction(
                         icon = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = "隐私遮罩",
+                        contentDescription = if (masked) "显示金额" else "隐藏金额",
                         highlighted = masked,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onToggleMask()
                         }
                     )
-                    CircleIconAction(
+                    PillLabelAction(
                         icon = Icons.Rounded.FullscreenExit,
-                        contentDescription = "退出全屏",
+                        label = "退出",
                         highlighted = false,
                         onClick = onExit
                     )
@@ -353,6 +353,40 @@ private fun FullscreenDiagramScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PillLabelAction(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (highlighted) palette.accentSoft else palette.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (highlighted) palette.accent else palette.ink2,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (highlighted) palette.accent else palette.ink2,
+            maxLines = 1
+        )
     }
 }
 

@@ -106,7 +106,7 @@ fun PairingScreen(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "首次启动需绑定个人服务器。安装包不含任何预置地址或密码，绑定一次后凭证加密存至本机 Keystore，离线亦可完整记账与查看 String Diagram。",
+            text = "连接你的个人账本服务器后即可开始；绑定后登录凭证仅加密保存在本机，离线也能正常记账与查账。",
             style = MaterialTheme.typography.bodySmall,
             color = palette.ink2,
             textAlign = TextAlign.Center
@@ -163,8 +163,8 @@ fun PairingScreen(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it; onClearError() },
-                    label = { Text("主访问密码") },
-                    placeholder = { Text("服务器环境变量 P10K_PASSWORD") },
+                    label = { Text("访问密码") },
+                    placeholder = { Text("输入部署时设置的访问密码") },
                     singleLine = true,
                     visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),

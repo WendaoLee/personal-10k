@@ -238,7 +238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _updateState.value = _updateState.value.copy(
                 checking = true,
                 error = null,
-                statusNote = if (manual) "正在连接 GitHub Releases..." else null
+                statusNote = if (manual) "正在检查新版本..." else null
             )
             try {
                 val info = updater.checkLatestRelease()
@@ -302,7 +302,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 downloadedBytes = 0L,
                 totalBytes = rel.apkSizeBytes,
                 error = null,
-                statusNote = "正在从 GitHub 下载安装包..."
+                statusNote = "正在下载安装包..."
             )
             try {
                 val file = updater.downloadAndVerifyApk(getApplication(), rel) { done, total ->
@@ -314,7 +314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _updateState.value = _updateState.value.copy(
                     downloading = false,
                     verifiedFile = file,
-                    statusNote = "SHA-256 校验通过，正在调起安装器"
+                    statusNote = "安装包安全校验通过，正在调起安装"
                 )
                 val launched = updater.launchInstaller(getApplication(), file)
                 if (!launched) {
@@ -747,7 +747,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _aiPendingDocs.value = (_aiPendingDocs.value + doc).takeLast(3)
                 _banner.value = UiBanner("已识别 ${doc.fileName}（${doc.pageCount} 页）")
             } catch (e: Exception) {
-                _banner.value = UiBanner("文档 OCR 失败：${e.message}", isError = true)
+                _banner.value = UiBanner("文档识别失败：${e.message}", isError = true)
             } finally {
                 _isOcringDoc.value = false
             }
@@ -917,7 +917,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             aiMemory.loadSessionMessages(sessionId)
         }
         if (msgs.none { it.role == "user" }) {
-            if (manual) _banner.value = UiBanner("当前对话暂无可沉淀内容")
+            if (manual) _banner.value = UiBanner("当前对话暂无可提取内容")
             return
         }
         _distillingSessionId.value = sessionId
@@ -949,7 +949,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (res.appliedCount > 0) {
                     aiMemory.commitUserMemory(
                         sections = res.sections,
-                        reason = "会话沉淀：${result.headline.ifBlank { "财务对话" }}"
+                        reason = "对话提取：${result.headline.ifBlank { "财务对话" }}"
                     )
                 }
                 res.appliedCount
@@ -957,12 +957,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             syncAiMemoryNow(silent = true)
             if (manual) {
-                val msg = if (applied > 0) "已生成梗概并沉淀 $applied 条长期记忆" else "已生成会话主题与梗概"
+                val msg = if (applied > 0) "已生成摘要并记住 $applied 条偏好" else "已生成对话标题与摘要"
                 _banner.value = UiBanner(msg)
             }
         } catch (e: Exception) {
             if (manual) {
-                _banner.value = UiBanner("沉淀失败：${e.message}", isError = true)
+                _banner.value = UiBanner("提取记忆失败：${e.message}", isError = true)
             }
         } finally {
             _distillingSessionId.value = null
@@ -975,7 +975,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             UserMemoryEngine.addManualEntry(cur.sections, sectionKey, text)
                 .onSuccess { updated ->
                     aiMemory.commitUserMemory(updated, reason = "手动新增记忆")
-                    _banner.value = UiBanner("已保存到鲸鲸记忆")
+                    _banner.value = UiBanner("已保存到财务记忆")
                     syncAiMemoryNow(silent = true)
                 }
                 .onFailure { err ->
@@ -998,10 +998,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val rolled = aiMemory.rollbackUserMemory(version)
             if (rolled != null) {
-                _banner.value = UiBanner("已回滚到记忆版本 v$version")
+                _banner.value = UiBanner("已恢复到第 $version 版记忆")
                 syncAiMemoryNow(silent = true)
             } else {
-                _banner.value = UiBanner("未找到对应记忆快照", isError = true)
+                _banner.value = UiBanner("未找到对应的历史版本", isError = true)
             }
         }
     }
@@ -1083,7 +1083,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             id = assistantMsgId,
             role = "assistant",
             text = "",
-            statusNote = "正在连接 DeepSeek...",
+            statusNote = "正在思考...",
             isStreaming = true
         )
         _aiMessages.value = historySnapshot + userMsg + placeholderAssistant

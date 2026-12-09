@@ -15,6 +15,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,10 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AddCircleOutline
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +66,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -354,8 +354,9 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.brand_avatar),
@@ -366,69 +367,92 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     Text(
                         text = topTitle,
                         style = MaterialTheme.typography.headlineSmall,
-                        fontSize = 24.sp,
-                        color = palette.ink
+                        fontSize = 22.sp,
+                        color = palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    // Subtle live status indicator dot only when attention is useful (error / pending / syncing)
                     if (authExpired || unsynced.isNotEmpty() || isSyncing) {
-                        val dotColor = when {
-                            authExpired -> palette.negative
-                            isSyncing -> palette.accent
-                            else -> palette.warn
+                        val (statusText, statusColor, statusBg) = when {
+                            authExpired -> Triple("需重绑", palette.negative, palette.negative.copy(alpha = 0.12f))
+                            isSyncing -> Triple("同步中", palette.accent, palette.accentSoft)
+                            else -> Triple("待传${unsynced.size}", palette.warn, palette.warn.copy(alpha = 0.14f))
                         }
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(statusBg)
                                 .clickable { vm.syncNow(silent = false) }
-                        )
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = statusText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(999.dp))
                             .background(palette.accentSoft)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showAiScreen = true
-                            },
-                        contentAlignment = Alignment.Center
+                            }
+                            .padding(start = 5.dp, end = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "AI 记账助手",
-                            tint = palette.accent,
-                            modifier = Modifier.size(18.dp)
+                        Image(
+                            painter = painterResource(id = R.drawable.avatar_jingjing),
+                            contentDescription = "打开鲸鲸 AI 助手",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .border(0.5.dp, palette.border, CircleShape)
+                        )
+                        Text(
+                            text = "鲸鲸",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            maxLines = 1
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(999.dp))
                             .background(if (plainTerm) palette.accentSoft else palette.surface)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 vm.togglePlainTerm()
-                            },
+                            }
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Translate,
-                            contentDescription = "切换标准财报术语与生活白话",
-                            tint = if (plainTerm) palette.accent else palette.ink2,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = if (plainTerm) "白话" else "专业",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (plainTerm) palette.accent else palette.ink2,
+                            maxLines = 1
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(if (masked) palette.accentSoft else palette.surface)
                             .clickable {
@@ -439,9 +463,9 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     ) {
                         Icon(
                             imageVector = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "隐藏或显示金额",
+                            contentDescription = if (masked) "显示金额" else "隐藏金额",
                             tint = if (masked) palette.accent else palette.ink2,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -546,6 +570,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     syncedTxs = syncedTxs,
                     accounts = accounts,
                     accountOrder = accountOrder,
+                    plainTerm = plainTerm,
                     masked = masked,
                     isSyncing = isSyncing,
                     isMutating = isMutating,
