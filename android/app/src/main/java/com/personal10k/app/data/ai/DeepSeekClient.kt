@@ -40,6 +40,18 @@ data class AiDraftEntry(
     val committed: Boolean = false
 )
 
+data class DeepSeekBalanceCurrency(
+    val currency: String,
+    val totalBalance: String,
+    val grantedBalance: String,
+    val toppedUpBalance: String
+)
+
+data class DeepSeekBalanceResult(
+    val isAvailable: Boolean,
+    val balances: List<DeepSeekBalanceCurrency>
+)
+
 data class AiCitation(
     val title: String,
     val url: String
@@ -162,6 +174,46 @@ class DeepSeekClient {
 
     private fun isDeepSeekEndpoint(baseUrl: String, model: String): Boolean {
         return baseUrl.contains("deepseek", ignoreCase = true) || model.startsWith("deepseek", ignoreCase = true)
+    }
+
+    private fun balanceEndpoint(baseUrl: String): String {
+        val base = normalizeBase(baseUrl).removeSuffix("/v1")
+        return "$base/user/balance"
+    }
+
+    /** Official DeepSeek Balance API: GET /user/balance (100% client-side). */
+    suspend fun fetchBalance(config: AiConfig): DeepSeekBalanceResult = withContext(Dispatchers.IO) {
+        if (config.apiKey.isBlank()) throw IOException("请先填写 API Key")
+        val url = balanceEndpoint(config.baseUrl)
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException(extractApiError(body, "余额查询失败 (HTTP ${resp.code})"))
+            }
+            val root = JSONObject(body)
+            val available = root.optBoolean("is_available", false)
+            val arr = root.optJSONArray("balance_infos") ?: JSONArray()
+            val list = mutableListOf<DeepSeekBalanceCurrency>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val cur = obj.optString("currency").ifBlank { "CNY" }
+                list.add(
+                    DeepSeekBalanceCurrency(
+                        currency = cur,
+                        totalBalance = obj.optString("total_balance").ifBlank { "0.00" },
+                        grantedBalance = obj.optString("granted_balance").ifBlank { "0.00" },
+                        toppedUpBalance = obj.optString("topped_up_balance").ifBlank { "0.00" }
+                    )
+                )
+            }
+            DeepSeekBalanceResult(isAvailable = available, balances = list)
+        }
     }
 
     suspend fun testConnection(config: AiConfig): List<String> = withContext(Dispatchers.IO) {

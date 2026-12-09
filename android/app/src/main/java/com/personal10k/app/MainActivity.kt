@@ -74,6 +74,7 @@ import com.personal10k.app.ui.MainViewModel
 import com.personal10k.app.ui.pairing.PairingScreen
 import com.personal10k.app.ui.screens.AccountOrderScreen
 import com.personal10k.app.ui.screens.AiChatScreen
+import com.personal10k.app.ui.screens.AiSettingsScreen
 import com.personal10k.app.ui.screens.BriefScreen
 import com.personal10k.app.ui.screens.LedgerScreen
 import com.personal10k.app.ui.screens.RecordScreen
@@ -220,6 +221,10 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val isAiSending by vm.isAiSending.collectAsState()
     val isTestingAiConfig by vm.isTestingAiConfig.collectAsState()
     val aiConfigTestResult by vm.aiConfigTestResult.collectAsState()
+    val aiBalance by vm.aiBalance.collectAsState()
+    val isFetchingAiBalance by vm.isFetchingAiBalance.collectAsState()
+    val aiBalanceError by vm.aiBalanceError.collectAsState()
+    val aiCelebrateNonce by vm.aiCelebrateNonce.collectAsState()
     val aiUseReasoner by vm.aiUseReasoner.collectAsState()
     val aiWebSearch by vm.aiWebSearch.collectAsState()
     val isRecordingVoice by vm.isRecordingVoice.collectAsState()
@@ -232,12 +237,45 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     var currentTab by remember { mutableIntStateOf(0) }
     var showAccountOrderScreen by remember { mutableStateOf(false) }
     var showAiScreen by remember { mutableStateOf(false) }
+    var showAiSettingsScreen by remember { mutableStateOf(false) }
 
     LaunchedEffect(openAiRequested) {
         if (openAiRequested) {
             showAiScreen = true
             vm.consumeOpenAiRequest()
         }
+    }
+
+    if (showAiSettingsScreen) {
+        BackHandler {
+            vm.clearAiConfigTestResult()
+            showAiSettingsScreen = false
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            AiSettingsScreen(
+                initial = aiConfig,
+                isTesting = isTestingAiConfig,
+                testResult = aiConfigTestResult,
+                balance = aiBalance,
+                isFetchingBalance = isFetchingAiBalance,
+                balanceError = aiBalanceError,
+                onRefreshBalance = vm::fetchAiBalance,
+                onTest = vm::testAiConfig,
+                onSave = {
+                    vm.saveAiConfig(it)
+                    vm.clearAiConfigTestResult()
+                },
+                onBack = {
+                    vm.clearAiConfigTestResult()
+                    showAiSettingsScreen = false
+                }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+            )
+        }
+        return
     }
 
     if (showAccountOrderScreen) {
@@ -276,8 +314,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 pendingDocs = aiPendingDocs,
                 isOcringDoc = isOcringDoc,
                 isSending = isAiSending,
-                isTestingConfig = isTestingAiConfig,
-                configTestResult = aiConfigTestResult,
+                celebrateNonce = aiCelebrateNonce,
                 useReasoner = aiUseReasoner,
                 webSearchEnabled = aiWebSearch,
                 isRecordingVoice = isRecordingVoice,
@@ -289,9 +326,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 masked = masked,
                 onToggleReasoner = vm::toggleAiReasoner,
                 onToggleWebSearch = vm::toggleAiWebSearch,
-                onSaveAiConfig = vm::saveAiConfig,
-                onTestAiConfig = vm::testAiConfig,
-                onClearConfigTestResult = vm::clearAiConfigTestResult,
+                onOpenAiSettings = { showAiSettingsScreen = true },
                 onAttachUris = vm::attachAiImages,
                 onRemovePendingImage = vm::removeAiPendingImage,
                 onAttachDocument = vm::attachAiDocument,
@@ -404,6 +439,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
+                            .background(palette.accentSoft)
                             .border(0.75.dp, palette.border, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -412,10 +448,10 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.avatar_jingjing),
+                            painter = painterResource(id = R.drawable.jingjing_idle_awake),
                             contentDescription = "鲸鲸",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(2.dp)
                         )
                     }
                     Box(
@@ -581,17 +617,13 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     accounts = accounts,
                     accountOrder = accountOrder,
                     aiConfig = aiConfig,
-                    isTestingAiConfig = isTestingAiConfig,
-                    aiConfigTestResult = aiConfigTestResult,
                     updateState = updateState,
                     onSyncNow = { vm.syncNow(silent = false) },
                     onSetTheme = vm::setThemeMode,
                     onTogglePlainTerm = vm::togglePlainTerm,
                     onToggleMask = vm::toggleMask,
                     onOpenAccountOrder = { showAccountOrderScreen = true },
-                    onSaveAiConfig = vm::saveAiConfig,
-                    onTestAiConfig = vm::testAiConfig,
-                    onClearAiTestResult = vm::clearAiConfigTestResult,
+                    onOpenAiSettings = { showAiSettingsScreen = true },
                     onCheckUpdates = vm::openUpdateSheet,
                     onDownloadUpdate = vm::downloadAndInstallUpdate,
                     onDismissUpdateSheet = vm::dismissUpdateSheet,

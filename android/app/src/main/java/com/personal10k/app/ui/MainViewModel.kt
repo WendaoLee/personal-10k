@@ -11,6 +11,7 @@ import com.personal10k.app.data.ai.AiDraftEntry
 import com.personal10k.app.data.ai.AiMemoryStore
 import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.ConversationSearchHit
+import com.personal10k.app.data.ai.DeepSeekBalanceResult
 import com.personal10k.app.data.ai.DeepSeekClient
 import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.ImageEncoder
@@ -145,6 +146,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _aiConfigTestResult = MutableStateFlow<String?>(null)
     val aiConfigTestResult: StateFlow<String?> = _aiConfigTestResult.asStateFlow()
+
+    private val _aiBalance = MutableStateFlow<DeepSeekBalanceResult?>(null)
+    val aiBalance: StateFlow<DeepSeekBalanceResult?> = _aiBalance.asStateFlow()
+
+    private val _isFetchingAiBalance = MutableStateFlow(false)
+    val isFetchingAiBalance: StateFlow<Boolean> = _isFetchingAiBalance.asStateFlow()
+
+    private val _aiBalanceError = MutableStateFlow<String?>(null)
+    val aiBalanceError: StateFlow<String?> = _aiBalanceError.asStateFlow()
+
+    private val _aiCelebrateNonce = MutableStateFlow(0)
+    val aiCelebrateNonce: StateFlow<Int> = _aiCelebrateNonce.asStateFlow()
 
     private val _aiUseReasoner = MutableStateFlow(false)
     val aiUseReasoner: StateFlow<Boolean> = _aiUseReasoner.asStateFlow()
@@ -657,11 +670,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveAiConfig(cfg: AiConfig) {
         creds.saveAiConfig(cfg)
         _aiConfig.value = creds.getAiConfig()
-        _banner.value = UiBanner("AI 配置已保存在本机 Keystore")
+        _banner.value = UiBanner("已保存鲸鲸 AI 配置")
+        if (cfg.isConfigured) {
+            fetchAiBalance(cfg)
+        } else {
+            _aiBalance.value = null
+            _aiBalanceError.value = null
+        }
     }
 
     fun clearAiConfigTestResult() {
         _aiConfigTestResult.value = null
+    }
+
+    fun fetchAiBalance(cfg: AiConfig = _aiConfig.value) {
+        if (_isFetchingAiBalance.value) return
+        if (cfg.apiKey.isBlank()) {
+            _aiBalance.value = null
+            _aiBalanceError.value = null
+            return
+        }
+        viewModelScope.launch {
+            _isFetchingAiBalance.value = true
+            _aiBalanceError.value = null
+            try {
+                _aiBalance.value = aiClient.fetchBalance(cfg)
+            } catch (e: Exception) {
+                _aiBalanceError.value = e.message ?: "余额查询失败"
+            } finally {
+                _isFetchingAiBalance.value = false
+            }
+        }
     }
 
     fun testAiConfig(cfg: AiConfig) {
@@ -1133,6 +1172,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isStreaming = false
                     )
                 }
+                if (res.drafts.isEmpty()) {
+                    _aiCelebrateNonce.value += 1
+                }
             } catch (_: CancellationException) {
                 _aiMessages.value = _aiMessages.value.map { m ->
                     if (m.id != assistantMsgId) m
@@ -1203,6 +1245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     payAccount = draft.payAccount
                 )
                 updateAiDraft(msgId, draft.copy(committed = true))
+                _aiCelebrateNonce.value += 1
                 _banner.value = UiBanner("已确认入账并同步")
                 syncNow(silent = true)
             } catch (e: Exception) {
@@ -1239,6 +1282,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else m.copy(drafts = m.drafts.map { if (it.id in committedIds) it.copy(committed = true) else it })
                 }
                 persistActiveSessionAndSync()
+                _aiCelebrateNonce.value += 1
                 _banner.value = UiBanner("已批量入账 $count 笔并同步")
                 syncNow(silent = true)
             }

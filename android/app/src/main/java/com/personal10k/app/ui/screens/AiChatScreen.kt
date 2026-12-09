@@ -148,6 +148,8 @@ import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.AiSessionEntity
 import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.security.AiConfig
+import com.personal10k.app.ui.components.JingjingPetAvatar
+import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
@@ -178,8 +180,7 @@ fun AiChatScreen(
     pendingDocs: List<AttachedDocument>,
     isOcringDoc: Boolean,
     isSending: Boolean,
-    isTestingConfig: Boolean,
-    configTestResult: String?,
+    celebrateNonce: Int,
     useReasoner: Boolean,
     webSearchEnabled: Boolean,
     isRecordingVoice: Boolean,
@@ -191,9 +192,7 @@ fun AiChatScreen(
     masked: Boolean,
     onToggleReasoner: () -> Unit,
     onToggleWebSearch: () -> Unit,
-    onSaveAiConfig: (AiConfig) -> Unit,
-    onTestAiConfig: (AiConfig) -> Unit,
-    onClearConfigTestResult: () -> Unit,
+    onOpenAiSettings: () -> Unit,
     onAttachUris: (List<Uri>) -> Unit,
     onRemovePendingImage: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
@@ -234,14 +233,35 @@ fun AiChatScreen(
     val userBubbleInk = if (palette.isDark) Color(0xFFEAF3FF) else Color(0xFF0F172A)
 
     var inputText by remember { mutableStateOf("") }
-    var showConfigSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showAttachmentTray by remember { mutableStateOf(false) }
     var isVoiceMode by remember { mutableStateOf(false) }
     var isCancellingVoice by remember { mutableStateOf(false) }
     var voiceElapsedSec by remember { mutableIntStateOf(0) }
+    var isCelebrating by remember { mutableStateOf(false) }
     var editingDraftPair by remember { mutableStateOf<Pair<String, AiDraftEntry>?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    LaunchedEffect(celebrateNonce) {
+        if (celebrateNonce > 0) {
+            isCelebrating = true
+            delay(2600L)
+            isCelebrating = false
+        }
+    }
+
+    val hasPendingDrafts = remember(messages) {
+        messages.lastOrNull()?.drafts?.any { !it.committed && it.frozenWarning == null } == true
+    }
+    val petState = when {
+        !aiConfig.isConfigured -> JingjingState.BLOCKED
+        isSending || isOcringDoc || isTranscribingVoice || distillingSessionId != null -> JingjingState.WORKING
+        isRecordingVoice -> JingjingState.NEED_INPUT
+        isCelebrating -> JingjingState.READY
+        messages.lastOrNull()?.isError == true -> JingjingState.BLOCKED
+        hasPendingDrafts -> JingjingState.NEED_INPUT
+        else -> JingjingState.IDLE
+    }
 
     LaunchedEffect(isRecordingVoice) {
         if (isRecordingVoice) {
@@ -313,7 +333,7 @@ fun AiChatScreen(
             return
         }
         if (!aiConfig.isConfigured) {
-            showConfigSheet = true
+            onOpenAiSettings()
             return
         }
         showAttachmentTray = false
@@ -387,24 +407,6 @@ fun AiChatScreen(
         )
     }
 
-    if (showConfigSheet) {
-        AiConfigBottomSheet(
-            initial = aiConfig,
-            isTesting = isTestingConfig,
-            testResult = configTestResult,
-            onDismiss = {
-                onClearConfigTestResult()
-                showConfigSheet = false
-            },
-            onTest = onTestAiConfig,
-            onSave = {
-                onSaveAiConfig(it)
-                onClearConfigTestResult()
-                showConfigSheet = false
-            }
-        )
-    }
-
     editingDraftPair?.let { (msgId, draft) ->
         EditAiDraftSheet(
             draft = draft,
@@ -453,29 +455,14 @@ fun AiChatScreen(
                 }
             }
 
-            // Center: Pure avatar-only anchor (tap to open API config)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(CircleShape)
-                    .clickable { showConfigSheet = true }
-                    .padding(2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.avatar_jingjing),
-                    contentDescription = "鲸鲸头像",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .border(
-                            width = if (!aiConfig.isConfigured) 1.5.dp else 0.75.dp,
-                            color = if (!aiConfig.isConfigured) palette.warn else hairline,
-                            shape = CircleShape
-                        )
-                )
-            }
+            // Center: Live animated Jingjing companion (tap to wave/wake; settings lives cleanly on right)
+            JingjingPetAvatar(
+                state = petState,
+                size = 44.dp,
+                interactive = true,
+                onTap = if (!aiConfig.isConfigured) onOpenAiSettings else null,
+                modifier = Modifier.align(Alignment.Center)
+            )
 
             Row(
                 modifier = Modifier.align(Alignment.CenterEnd),
@@ -494,10 +481,10 @@ fun AiChatScreen(
                         )
                     }
                 }
-                IconButton(onClick = { showConfigSheet = true }) {
+                IconButton(onClick = onOpenAiSettings) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
-                        contentDescription = "配置",
+                        contentDescription = "设置",
                         tint = if (!aiConfig.isConfigured) palette.accent else palette.ink2,
                         modifier = Modifier.size(21.dp)
                     )
@@ -522,14 +509,11 @@ fun AiChatScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.avatar_jingjing),
-                        contentDescription = "鲸鲸",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(84.dp)
-                            .clip(CircleShape)
-                            .border(0.75.dp, hairline, CircleShape)
+                    JingjingPetAvatar(
+                        state = petState,
+                        size = 116.dp,
+                        interactive = true,
+                        onTap = if (!aiConfig.isConfigured) onOpenAiSettings else null
                     )
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -542,7 +526,7 @@ fun AiChatScreen(
 
                     if (!aiConfig.isConfigured) {
                         Button(
-                            onClick = { showConfigSheet = true },
+                            onClick = onOpenAiSettings,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.height(46.dp)
                         ) {
@@ -837,7 +821,7 @@ fun AiChatScreen(
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         if (latestBusy) return@awaitEachGesture
                                         if (!latestConfigured) {
-                                            showConfigSheet = true
+                                            onOpenAiSettings()
                                             return@awaitEachGesture
                                         }
                                         val granted = ContextCompat.checkSelfPermission(
@@ -981,7 +965,7 @@ fun AiChatScreen(
                             .background(palette.accent)
                             .clickable {
                                 if (!aiConfig.isConfigured) {
-                                    showConfigSheet = true
+                                    onOpenAiSettings()
                                     return@clickable
                                 }
                                 showAttachmentTray = false
@@ -1312,13 +1296,14 @@ private fun AssistantBodySection(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Image(
-                painter = painterResource(id = R.drawable.avatar_jingjing),
+                painter = painterResource(id = R.drawable.jingjing_idle_awake),
                 contentDescription = "鲸鲸",
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
-                    .border(0.5.dp, hairline, CircleShape)
+                    .background(palette.accentSoft)
+                    .padding(2.dp)
             )
             Text(
                 text = "鲸鲸",
@@ -1737,201 +1722,6 @@ private fun DraftGroupCard(
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                 ) {
                     Text("全部确认入账 ($pendingValidCount 笔)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AiConfigBottomSheet(
-    initial: AiConfig,
-    isTesting: Boolean,
-    testResult: String?,
-    onDismiss: () -> Unit,
-    onTest: (AiConfig) -> Unit,
-    onSave: (AiConfig) -> Unit
-) {
-    val palette = LocalP10kPalette.current
-    var apiKey by remember(initial) { mutableStateOf(initial.apiKey) }
-    var baseUrl by remember(initial) { mutableStateOf(initial.baseUrl) }
-    var visionModel by remember(initial) { mutableStateOf(initial.visionModel) }
-    var chatModel by remember(initial) { mutableStateOf(initial.chatModel) }
-    var reasonerModel by remember(initial) { mutableStateOf(initial.reasonerModel) }
-    var ttsVoice by remember(initial) { mutableStateOf(initial.ttsVoice) }
-    var showKey by remember { mutableStateOf(false) }
-    var showAdvanced by remember {
-        mutableStateOf(
-            initial.baseUrl != AiConfig.DEFAULT_BASE_URL ||
-                initial.visionModel != AiConfig.DEFAULT_VISION_MODEL ||
-                initial.chatModel != AiConfig.DEFAULT_CHAT_MODEL ||
-                initial.reasonerModel != AiConfig.DEFAULT_REASONER_MODEL
-        )
-    }
-
-    fun currentCfg() = AiConfig(
-        apiKey = apiKey.trim(),
-        baseUrl = baseUrl.trim().ifBlank { AiConfig.DEFAULT_BASE_URL },
-        visionModel = visionModel.trim().ifBlank { AiConfig.DEFAULT_VISION_MODEL },
-        chatModel = chatModel.trim().ifBlank { AiConfig.DEFAULT_CHAT_MODEL },
-        reasonerModel = reasonerModel.trim().ifBlank { AiConfig.DEFAULT_REASONER_MODEL },
-        ttsVoice = ttsVoice.ifBlank { AiConfig.DEFAULT_TTS_VOICE }
-    )
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = palette.canvas
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.avatar_jingjing),
-                    contentDescription = "鲸鲸",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .border(0.75.dp, palette.border, CircleShape)
-                )
-                Text("DeepSeek 配置", style = MaterialTheme.typography.titleMedium, color = palette.ink)
-            }
-
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("DeepSeek API Key") },
-                placeholder = { Text("输入以 sk- 开头的密钥") },
-                singleLine = true,
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(
-                            imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "显示或隐藏密钥"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("朗读声音", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.ink2)
-                AppleSegmentedBar(
-                    items = listOf(
-                        "stella" to "女声 · Stella",
-                        "tide" to "男声 · Tide"
-                    ),
-                    selectedKey = ttsVoice,
-                    onSelect = { ttsVoice = it }
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { showAdvanced = !showAdvanced }
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "高级设置",
-                    fontSize = 13.sp,
-                    color = palette.ink2
-                )
-                Icon(
-                    imageVector = if (showAdvanced) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = palette.ink3,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            AnimatedVisibility(visible = showAdvanced) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = baseUrl,
-                        onValueChange = { baseUrl = it },
-                        label = { Text("接口地址") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = visionModel,
-                            onValueChange = { visionModel = it },
-                            label = { Text("识图模型") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        OutlinedTextField(
-                            value = chatModel,
-                            onValueChange = { chatModel = it },
-                            label = { Text("快速对话模型") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = reasonerModel,
-                        onValueChange = { reasonerModel = it },
-                        label = { Text("深度思考模型") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                }
-            }
-
-            if (!testResult.isNullOrBlank()) {
-                val ok = testResult.startsWith("连接成功")
-                Text(
-                    text = testResult,
-                    fontSize = 13.sp,
-                    color = if (ok) palette.positive else palette.negative
-                )
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = { onTest(currentCfg()) },
-                    enabled = !isTesting && apiKey.isNotBlank(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(if (isTesting) "测试中..." else "测试连接")
-                }
-                Button(
-                    onClick = { onSave(currentCfg()) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("保存", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

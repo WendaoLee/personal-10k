@@ -95,17 +95,13 @@ fun SettingsScreen(
     accounts: List<AccountCacheEntity>,
     accountOrder: List<String>,
     aiConfig: AiConfig,
-    isTestingAiConfig: Boolean,
-    aiConfigTestResult: String?,
     updateState: UpdateUiState,
     onSyncNow: () -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
     onTogglePlainTerm: () -> Unit,
     onToggleMask: () -> Unit,
     onOpenAccountOrder: () -> Unit,
-    onSaveAiConfig: (AiConfig) -> Unit,
-    onTestAiConfig: (AiConfig) -> Unit,
-    onClearAiTestResult: () -> Unit,
+    onOpenAiSettings: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdateSheet: () -> Unit,
@@ -120,7 +116,6 @@ fun SettingsScreen(
 
     var showScanner by remember { mutableStateOf(false) }
     var showUnbindDialog by remember { mutableStateOf(false) }
-    var showAiConfigSheet by remember { mutableStateOf(false) }
 
     val defaultAccountName = remember(accounts, accountOrder) {
         val base = accounts.filter { it.row in setOf("A_CASH", "A_MMF", "L_CC", "L_PAYABLE", "A_SHORT_INV", "A_EQUITY") }
@@ -157,24 +152,6 @@ fun SettingsScreen(
                 onRePairByQr(raw)
             },
             onDismiss = { showScanner = false }
-        )
-    }
-
-    if (showAiConfigSheet) {
-        AiConfigBottomSheet(
-            initial = aiConfig,
-            isTesting = isTestingAiConfig,
-            testResult = aiConfigTestResult,
-            onDismiss = {
-                onClearAiTestResult()
-                showAiConfigSheet = false
-            },
-            onTest = onTestAiConfig,
-            onSave = {
-                onSaveAiConfig(it)
-                onClearAiTestResult()
-                showAiConfigSheet = false
-            }
         )
     }
 
@@ -388,7 +365,7 @@ fun SettingsScreen(
                     title = "鲸鲸 AI",
                     trailingText = if (aiConfig.isConfigured) "已配置" else "未配置",
                     showChevron = true,
-                    onClick = { showAiConfigSheet = true }
+                    onClick = onOpenAiSettings
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
                 SettingsActionRow(

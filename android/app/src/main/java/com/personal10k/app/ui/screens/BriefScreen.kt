@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +79,7 @@ import com.personal10k.app.ui.theme.AppleSegmentedBar
 import com.personal10k.app.ui.theme.CategoryVisuals
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -118,9 +121,11 @@ fun BriefScreen(
 ) {
     val palette = LocalP10kPalette.current
     val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var selectedNode by remember { mutableStateOf<String?>(null) } // null = all, else IS/CI/NW/CF/BS
     var fullSheetNode by remember { mutableStateOf<String?>(null) }
-    var overviewMode by remember { mutableStateOf("10K") } // "10K" | "ACCOUNTS"
+    var overviewMode by remember { mutableStateOf("10K") } // "10K" | "ACCOUNTS" | "HEALTH"
     var showPeriodSheet by remember { mutableStateOf(false) }
     var showCloseDatePicker by remember { mutableStateOf(false) }
     var showReopenConfirm by remember { mutableStateOf(false) }
@@ -371,8 +376,12 @@ fun BriefScreen(
         val allFiveSpecs = remember(snapshot, plainTerm) {
             listOf("IS", "CI", "BS", "NW", "CF").map { buildSpec(it, snapshot) }
         }
+        val healthReport = remember(snapshot, plainTerm) {
+            FinancialHealthAnalyzer.analyze(snapshot, plainTerm)
+        }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -399,6 +408,29 @@ fun BriefScreen(
                                 fontWeight = FontWeight.Medium,
                                 color = palette.ink2
                             )
+                            val healthColor = when (healthReport.level) {
+                                HealthLevel.GOOD -> palette.positive
+                                HealthLevel.WARN -> palette.warn
+                                HealthLevel.RISK -> palette.negative
+                                HealthLevel.NEUTRAL -> palette.ink2
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(healthColor.copy(alpha = 0.12f))
+                                    .clickable {
+                                        selectedNode = null
+                                        overviewMode = "HEALTH"
+                                        scope.launch { listState.animateScrollToItem(2) }
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${healthReport.grade} ${healthReport.score}",
+                                    style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                    color = healthColor
+                                )
+                            }
                             val balanced = snapshot.valid && snapshot.maxDiff == 0.0
                             if (!balanced) {
                                 Box(
@@ -484,13 +516,14 @@ fun BriefScreen(
                 )
             }
 
-            // 3. View Switcher when no single node is pinned (Form 10-K Five Statements vs Account Breakdown)
+            // 3. View Switcher when no single node is pinned (Form 10-K vs Accounts vs Health)
             if (selectedNode == null) {
                 item(key = "mode_switch") {
                     AppleSegmentedBar(
                         items = listOf(
                             "10K" to t("Form 10-K", "账单报表"),
-                            "ACCOUNTS" to t("账户明细", "账户余额")
+                            "ACCOUNTS" to t("账户明细", "账户余额"),
+                            "HEALTH" to "财务健康"
                         ),
                         selectedKey = overviewMode,
                         onSelect = { overviewMode = it }
@@ -498,7 +531,7 @@ fun BriefScreen(
                 }
             }
 
-            // 4. Form 10-K Statements OR Account Breakdown
+            // 4. Form 10-K Statements OR Account Breakdown OR Static Health Analysis
             item(key = "body_panel") {
                 AnimatedContent(
                     targetState = selectedNode ?: overviewMode,
@@ -529,6 +562,12 @@ fun BriefScreen(
                                     )
                                 }
                             }
+                        }
+                        stateKey == "HEALTH" -> {
+                            FinancialHealthPanel(
+                                report = healthReport,
+                                masked = masked
+                            )
                         }
                         else -> {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -911,6 +950,241 @@ private fun AppleAccountListCard(
             }
             if (idx != items.lastIndex) {
                 HorizontalDivider(modifier = Modifier.padding(start = 60.dp), thickness = 0.5.dp, color = palette.border)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FinancialHealthPanel(
+    report: FinancialHealthReport,
+    masked: Boolean
+) {
+    val palette = LocalP10kPalette.current
+
+    fun levelColor(level: HealthLevel): Color = when (level) {
+        HealthLevel.GOOD -> palette.positive
+        HealthLevel.WARN -> palette.warn
+        HealthLevel.RISK -> palette.negative
+        HealthLevel.NEUTRAL -> palette.ink3
+    }
+
+    val scoreColor = levelColor(report.level)
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 1. Overall Score Card + Risk Alerts (only when anomalies exist)
+        AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = report.score.toString(),
+                        style = TextStyle(
+                            fontSize = 34.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-1.0).sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = scoreColor
+                    )
+                    Text(
+                        text = "/100",
+                        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                        color = palette.ink3,
+                        modifier = Modifier.padding(bottom = 5.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(scoreColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = report.grade,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scoreColor
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.well)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((report.score / 100f).coerceIn(0f, 1f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(scoreColor)
+                )
+            }
+
+            if (report.alerts.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    report.alerts.forEach { alert ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.negative)
+                            )
+                            Text(
+                                text = alert,
+                                fontSize = 13.sp,
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Asset Allocation Proportion Bar
+        if (report.allocations.isNotEmpty()) {
+            AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
+                Text(
+                    text = "资产配置",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(5.dp)),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    report.allocations.forEach { slice ->
+                        Box(
+                            modifier = Modifier
+                                .weight(slice.pct.coerceAtLeast(0.015f))
+                                .height(8.dp)
+                                .background(slice.color)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    report.allocations.forEach { slice ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(slice.color)
+                            )
+                            Text(
+                                text = slice.label,
+                                fontSize = 13.5.sp,
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1f%%", slice.pct * 100f),
+                                style = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                                color = palette.ink2
+                            )
+                            Text(
+                                text = MoneyFmt.wan(slice.amount, masked),
+                                style = TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                color = palette.ink,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(68.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Core Static Ratios (Grouped iOS Card, zero gray paragraphs)
+        AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+            report.metrics.forEachIndexed { idx, m ->
+                val c = levelColor(m.level)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = m.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.ink
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(c.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = m.badge,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = m.valueText,
+                            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                            color = palette.ink
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(palette.well)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(m.ratio01.coerceIn(0f, 1f))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(c.copy(alpha = 0.85f))
+                        )
+                    }
+                }
+                if (idx != report.metrics.lastIndex) {
+                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = palette.border)
+                }
             }
         }
     }
