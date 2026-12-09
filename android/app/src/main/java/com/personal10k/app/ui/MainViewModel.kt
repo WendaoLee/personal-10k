@@ -1530,6 +1530,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         activeAiJob?.cancel()
+        runCatching { hubSseCall?.cancel() }
+        runCatching { hubChatCall?.cancel() }
+        hubSseJob?.cancel()
+        hubChatJob?.cancel()
         voiceRecorder.cancel()
         audioPlayer.stop()
     }
@@ -1850,13 +1854,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _banner.value = UiBanner("测试推送失败：${e.message}", isError = true)
             }
         }
-    }
-
-    override fun onCleared() {
-        runCatching { hubSseCall?.cancel() }
-        runCatching { hubChatCall?.cancel() }
-        hubSseJob?.cancel()
-        hubChatJob?.cancel()
-        super.onCleared()
     }
 }
