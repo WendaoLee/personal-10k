@@ -415,7 +415,7 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                         sessionDate = sess.sessionDate,
                         turnCount = sess.turnCount,
                         matchedTurnIdx = m.seq,
-                        snippet = buildCenteredSnippet(m.text, qTrim, rawTokens, radius = 48),
+                        snippet = buildCenteredSnippet(m.text, qTrim, rawTokens),
                         score = score + (m.createdAt.toDouble() / 1e14),
                         matchedMessageId = m.id,
                         matchedRole = m.role
