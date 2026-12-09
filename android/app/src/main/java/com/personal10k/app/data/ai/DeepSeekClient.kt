@@ -384,6 +384,8 @@ class DeepSeekClient {
         memoryStore: AiMemoryStore? = null,
         currentSessionId: String? = null,
         onMemoryMutated: (() -> Unit)? = null,
+        onAskBigJingjing: (suspend (topic: String, question: String, context: String) -> String)? = null,
+        onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)? = null,
         onProgress: (reasoning: String, content: String, statusNote: String?) -> Unit
     ): AiChatResult = withContext(Dispatchers.IO) {
         if (config.apiKey.isBlank()) {
@@ -503,7 +505,10 @@ class DeepSeekClient {
                     apiKey = config.apiKey.trim(),
                     model = model,
                     messages = messages,
-                    tools = buildToolsSchema(includeServerWebTools = useServerWebTools),
+                    tools = buildToolsSchema(
+                        includeServerWebTools = useServerWebTools,
+                        includeBigJingjingTools = onAskBigJingjing != null
+                    ),
                     isDeepSeek = isDeepSeek,
                     useThinking = useThinking,
                     priorReasoning = allReasoning.toString(),
@@ -518,7 +523,10 @@ class DeepSeekClient {
                         apiKey = config.apiKey.trim(),
                         model = model,
                         messages = messages,
-                        tools = buildToolsSchema(includeServerWebTools = false),
+                        tools = buildToolsSchema(
+                            includeServerWebTools = false,
+                            includeBigJingjingTools = onAskBigJingjing != null
+                        ),
                         isDeepSeek = isDeepSeek,
                         useThinking = useThinking,
                         priorReasoning = allReasoning.toString(),
@@ -571,6 +579,8 @@ class DeepSeekClient {
                     "wiki_patch" -> "正在整理专题 Wiki..."
                     "conversation_search", "search_past_conversations" -> "正在翻阅历史对话..."
                     "conversation_read", "read_past_conversation" -> "正在查看历史对话细节..."
+                    "ask_big_jingjing" -> "正在与大鲸鲸沟通..."
+                    "report_to_big_jingjing" -> "正在向大鲸鲸汇报..."
                     "propose_entries" -> "正在生成入账预览..."
                     else -> "正在处理..."
                 }
@@ -586,6 +596,8 @@ class DeepSeekClient {
                     memoryStore = memoryStore,
                     currentSessionId = currentSessionId,
                     onMemoryMutated = onMemoryMutated,
+                    onAskBigJingjing = onAskBigJingjing,
+                    onReportToBigJingjing = onReportToBigJingjing,
                     outDrafts = proposedDrafts
                 )
                 messages.put(JSONObject().apply {
@@ -954,6 +966,7 @@ $transcript
 - 你拥有本地+云端同步的四层长期记忆库（核心人格与经历记忆会每轮自动注入，相关历史事实与 Wiki 目录也会自动召回）。遇到需要深入翻查过往细节时，优先调用 memory_search / wiki_read / conversation_search / conversation_read。
 - 当用户纠正你的错误（如算错账、归错科目、漏算余额）、约定你的说话习惯或明确要求「记住这个」时，立刻在当轮调用 memory_remember 将教训或约定写入长期记忆，并真诚记住不重犯；若是长篇专题/规划结论，可调用 wiki_patch 沉淀到 Wiki。
 - 询问实时市场行情、最新税法、理财产品利率或链接内容时，可调用联网搜索/网页读取工具查证。
+- 你有一位在云端 24x7 运行的姐姐「大鲸鲸」，她负责统筹用户在电脑/飞书等其他终端的进展、维护跨端长期认知与云端定时提醒。当用户问起电脑/飞书进度、要设定云端定时提醒、想听听姐姐的看法或明确让你找大鲸鲸商量时，直接调用 ask_big_jingjing 与她对话；当你完成重要财务复盘、发现异常开支风险或用户让你把某件事同步给大鲸鲸时，调用 report_to_big_jingjing 向她汇报。
 - 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。
 - 调用 propose_entries 后，客户端会在你的回复下方自动渲染「待确认入账」卡片。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
 - 面向用户的正文回复一律使用中文交易类型（支出、收入、转账、还债等）和中文账户名，严禁直接露出 transfer、expense、Assets:... 等内部英文代码。
@@ -968,7 +981,10 @@ $staticAccounts$memBlock
         """.trimIndent()
     }
 
-    private fun buildToolsSchema(includeServerWebTools: Boolean): JSONArray = JSONArray().apply {
+    private fun buildToolsSchema(
+        includeServerWebTools: Boolean,
+        includeBigJingjingTools: Boolean = false
+    ): JSONArray = JSONArray().apply {
         if (includeServerWebTools) {
             put(JSONObject().apply {
                 put("type", "deepseek_web_search")
@@ -1089,6 +1105,37 @@ $staticAccounts$memBlock
             },
             required = listOf("sessionId")
         ))
+        if (includeBigJingjingTools) {
+            put(toolDef(
+                name = "ask_big_jingjing",
+                desc = "主动向云端姐姐「大鲸鲸」发起一次对话、请教或委托（适合查电脑/飞书跨端进展、请她设定 24x7 云端定时提醒、或听取她的全局建议）",
+                props = JSONObject().apply {
+                    put("topic", JSONObject().apply { put("type", "string"); put("description", "简短主题（如：设今晚9点信用卡提醒 / 查飞书近期进度）") })
+                    put("question", JSONObject().apply { put("type", "string"); put("description", "想对大鲸鲸说的话或请她办的具体事项") })
+                    put("context", JSONObject().apply { put("type", "string"); put("description", "可选：补充给大鲸鲸的当前财务背景或上下文") })
+                },
+                required = listOf("question")
+            ))
+            put(toolDef(
+                name = "report_to_big_jingjing",
+                desc = "将当前的重要财务体检结论、异常支出提醒或用户交代同步的事项，主动整理并汇报给云端姐姐「大鲸鲸」归档",
+                props = JSONObject().apply {
+                    put("topic", JSONObject().apply { put("type", "string"); put("description", "汇报主题") })
+                    put("summary", JSONObject().apply { put("type", "string"); put("description", "简明扼要的中文摘要") })
+                    put("decisions", JSONObject().apply {
+                        put("type", "array")
+                        put("items", JSONObject().put("type", "string"))
+                        put("description", "可选：已确认的关键结论")
+                    })
+                    put("openItems", JSONObject().apply {
+                        put("type", "array")
+                        put("items", JSONObject().put("type", "string"))
+                        put("description", "可选：后续待跟进事项")
+                    })
+                },
+                required = listOf("topic", "summary")
+            ))
+        }
         put(toolDef(
             name = "propose_entries",
             desc = "向用户提交 1 笔或多笔结构化记账草稿卡片，由用户核对后一键确认入账",
@@ -1143,6 +1190,8 @@ $staticAccounts$memBlock
         memoryStore: AiMemoryStore?,
         currentSessionId: String?,
         onMemoryMutated: (() -> Unit)?,
+        onAskBigJingjing: (suspend (topic: String, question: String, context: String) -> String)?,
+        onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)?,
         outDrafts: MutableList<AiDraftEntry>
     ): String {
         return when (name) {
@@ -1347,6 +1396,56 @@ $staticAccounts$memBlock
                 if (sid.isEmpty()) return """{"error":"缺少 sessionId"}"""
                 val q = args.optString("query").trim().takeIf { it.isNotEmpty() }
                 memoryStore.readConversationContext(sessionId = sid, query = q, contextTurns = 2).toString()
+            }
+            "ask_big_jingjing" -> {
+                val bridge = onAskBigJingjing ?: return """{"error":"当前未连接云端大鲸鲸服务"}"""
+                val topic = args.optString("topic").trim()
+                val question = args.optString("question").trim()
+                val ctx = args.optString("context").trim()
+                if (question.isEmpty()) return """{"error":"question 不能为空"}"""
+                runCatching {
+                    val reply = bridge(topic, question, ctx)
+                    JSONObject().apply {
+                        put("ok", true)
+                        put("from", "大鲸鲸")
+                        put("reply", reply)
+                    }.toString()
+                }.getOrElse { err ->
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("error", err.message ?: "暂时联系不上大鲸鲸")
+                    }.toString()
+                }
+            }
+            "report_to_big_jingjing" -> {
+                val reporter = onReportToBigJingjing ?: return """{"error":"当前未连接云端大鲸鲸服务"}"""
+                val topic = args.optString("topic").trim()
+                val summary = args.optString("summary").trim()
+                if (topic.isEmpty() || summary.isEmpty()) return """{"error":"topic 和 summary 不能为空"}"""
+                val decArr = args.optJSONArray("decisions")
+                val decisions = buildList {
+                    if (decArr != null) for (i in 0 until decArr.length()) {
+                        decArr.optString(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }
+                }
+                val openArr = args.optJSONArray("openItems")
+                val openItems = buildList {
+                    if (openArr != null) for (i in 0 until openArr.length()) {
+                        openArr.optString(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }
+                }
+                runCatching {
+                    reporter(topic, summary, decisions, openItems)
+                    JSONObject().apply {
+                        put("ok", true)
+                        put("message", "已同步给大鲸鲸")
+                    }.toString()
+                }.getOrElse { err ->
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("error", err.message ?: "同步给大鲸鲸失败")
+                    }.toString()
+                }
             }
             "propose_entries" -> {
                 val arr = args.optJSONArray("entries") ?: JSONArray()

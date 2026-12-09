@@ -1,5 +1,9 @@
 package com.personal10k.app.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -68,6 +72,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -80,6 +85,7 @@ import com.personal10k.app.R
 import com.personal10k.app.data.ai.HubHealthDto
 import com.personal10k.app.data.ai.HubMemorySnapshotDto
 import com.personal10k.app.data.ai.HubMessageDto
+import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.LocalP10kPalette
@@ -109,12 +115,38 @@ fun BigJingjingChatScreen(
     onBack: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
 
     var inputText by remember { mutableStateOf("") }
     var showHubSheet by remember { mutableStateOf(false) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            HubNotificationHelper.ensureChannels(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !HubNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val safeSendTestPush: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !HubNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        onSendTestPush()
+    }
 
     val chatBg = if (palette.isDark) Color(0xFF0A0C12) else Color(0xFFF6F8FC)
     val hairline = palette.border.copy(alpha = if (palette.isDark) 0.55f else 0.72f)
@@ -137,7 +169,7 @@ fun BigJingjingChatScreen(
             health = health,
             memorySnapshot = memorySnapshot,
             onRefresh = onRefresh,
-            onSendTestPush = onSendTestPush,
+            onSendTestPush = safeSendTestPush,
             onSwitchToLittle = {
                 showHubSheet = false
                 onSwitchToLittle()
@@ -202,7 +234,7 @@ fun BigJingjingChatScreen(
                     ) {
                         HubStarterButton("汇总最近各端同步的进展") { onSend("请汇总最近各端同步给你的进展和未完成事项") }
                         HubStarterButton("检查云端记忆与 Wiki") { onSend("请简述你当前记住的关键事项和最新 Wiki 摘要") }
-                        HubStarterButton("测试一条手机主动推送") { onSendTestPush() }
+                        HubStarterButton("测试一条手机主动推送") { safeSendTestPush() }
                     }
                 }
             } else {

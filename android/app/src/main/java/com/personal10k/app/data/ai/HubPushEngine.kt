@@ -39,7 +39,7 @@ import okhttp3.Call
 import java.util.concurrent.TimeUnit
 
 object HubNotificationHelper {
-    const val CHANNEL_PROACTIVE = "big_jingjing_proactive"
+    const val CHANNEL_PROACTIVE = "big_jingjing_proactive_v2"
     const val CHANNEL_KEEPALIVE = "big_jingjing_keepalive"
     const val EXTRA_OPEN_BIG_JINGJING = "extra_open_big_jingjing"
     private const val KEEP_ALIVE_NOTIF_ID = 44100
@@ -53,6 +53,9 @@ object HubNotificationHelper {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "大鲸鲸定时提醒、跨端上下文摘要与主动汇报"
+                enableVibration(true)
+                enableLights(true)
+                setShowBadge(true)
             }
             nm.createNotificationChannel(ch)
         }
@@ -78,15 +81,15 @@ object HubNotificationHelper {
     }
 
     @SuppressLint("MissingPermission")
-    fun notifyMessageIfNew(context: Context, msg: HubMessageDto, creds: CredentialStore) {
-        if (msg.id <= 0L) return
+    fun notifyMessageIfNew(context: Context, msg: HubMessageDto, creds: CredentialStore, force: Boolean = false) {
+        if (msg.id <= 0L && !force) return
         if (msg.role == "user") {
             if (msg.id > creds.getHubLastNotifiedId()) creds.setHubLastNotifiedId(msg.id)
             return
         }
         val lastNotified = creds.getHubLastNotifiedId()
-        if (msg.id <= lastNotified) return
-        creds.setHubLastNotifiedId(msg.id)
+        if (!force && msg.id <= lastNotified) return
+        if (msg.id > lastNotified) creds.setHubLastNotifiedId(msg.id)
 
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -95,9 +98,10 @@ object HubNotificationHelper {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_BIG_JINGJING, true)
         }
+        val notifKey = if (msg.id > 0L) 44200 + (msg.id % 500).toInt() else (System.currentTimeMillis() % 5000).toInt() + 44200
         val pending = PendingIntent.getActivity(
             context,
-            msg.id.toInt(),
+            notifKey,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -118,13 +122,15 @@ object HubNotificationHelper {
             .setContentTitle(title)
             .setContentText(preview)
             .setStyle(NotificationCompat.BigTextStyle().bigText(msg.text.take(400)))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(44200 + (msg.id % 500).toInt(), notif)
+            NotificationManagerCompat.from(context).notify(notifKey, notif)
         }
     }
 

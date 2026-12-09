@@ -1438,6 +1438,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     memoryStore = aiMemory,
                     currentSessionId = currentSid,
                     onMemoryMutated = { syncAiMemoryNow(silent = true) },
+                    onAskBigJingjing = _credentials.value?.let { paired ->
+                        { topic, question, ctx ->
+                            hubClient.askBigJingjing(
+                                serverUrl = paired.serverUrl,
+                                deviceToken = paired.deviceToken,
+                                topic = topic,
+                                question = question,
+                                context = ctx
+                            )
+                        }
+                    },
+                    onReportToBigJingjing = _credentials.value?.let { paired ->
+                        { topic, summary, decisions, openItems ->
+                            hubClient.reportContextFromLittle(
+                                serverUrl = paired.serverUrl,
+                                deviceToken = paired.deviceToken,
+                                topic = topic,
+                                summary = summary,
+                                decisions = decisions,
+                                openItems = openItems
+                            )
+                        }
+                    },
                     onProgress = { reasoning, content, statusNote ->
                         _aiMessages.value = _aiMessages.value.map { m ->
                             if (m.id != assistantMsgId) m
@@ -1848,8 +1871,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = "云端通道验证",
                     text = "大鲸鲸主动推送通道正常，跨端同步与定时提醒均已就绪。"
                 )
-                if (msg != null) mergeHubMessage(msg)
-                _banner.value = UiBanner("已触发一条云端测试推送")
+                if (msg != null) {
+                    mergeHubMessage(msg)
+                    HubNotificationHelper.notifyMessageIfNew(getApplication(), msg, creds, force = true)
+                }
+                val hasPerm = HubNotificationHelper.hasNotificationPermission(getApplication())
+                _banner.value = UiBanner(
+                    if (hasPerm) "已触发云端主动推送并弹出通知" else "已下发消息，请授予通知权限以弹出顶部横幅"
+                )
             } catch (e: Exception) {
                 _banner.value = UiBanner("测试推送失败：${e.message}", isError = true)
             }

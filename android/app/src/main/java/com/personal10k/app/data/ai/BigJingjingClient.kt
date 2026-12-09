@@ -67,7 +67,7 @@ class BigJingjingClient {
 
     private val apiClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(95, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -197,6 +197,75 @@ class BigJingjingClient {
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val obj = json.parseToJsonElement(raw).jsonObject
             obj["message"]?.jsonObject?.let { parseMessageDto(it) }
+        }
+    }
+
+    /** Sister-to-sister synchronous query from Little Jingjing to cloud Big Jingjing. */
+    suspend fun askBigJingjing(
+        serverUrl: String,
+        deviceToken: String,
+        topic: String,
+        question: String,
+        context: String = ""
+    ): String = withContext(Dispatchers.IO) {
+        val bodyJson = buildString {
+            append("{\"from\":\"小鲸鲸\",\"topic\":")
+            append(quoteJson(topic))
+            append(",\"question\":")
+            append(quoteJson(question))
+            append(",\"context\":")
+            append(quoteJson(context))
+            append(",\"recordOnTimeline\":true}")
+        }
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/ask")
+            .header("Authorization", "Bearer $deviceToken")
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val err = runCatching {
+                    json.parseToJsonElement(raw).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                throw IllegalStateException(err ?: "HTTP ${resp.code}")
+            }
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["reply"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "大鲸鲸已收到。" }
+        }
+    }
+
+    /** Report structured financial context summary from Little Jingjing to cloud Big Jingjing. */
+    suspend fun reportContextFromLittle(
+        serverUrl: String,
+        deviceToken: String,
+        topic: String,
+        summary: String,
+        decisions: List<String> = emptyList(),
+        openItems: List<String> = emptyList()
+    ): String = withContext(Dispatchers.IO) {
+        fun arrJson(list: List<String>): String =
+            list.joinToString(prefix = "[", postfix = "]") { quoteJson(it) }
+        val bodyJson = buildString {
+            append("{\"sourceDevice\":\"Android\",\"sourceAgent\":\"小鲸鲸\",\"domain\":\"finance\",\"topic\":")
+            append(quoteJson(topic))
+            append(",\"summary\":")
+            append(quoteJson(summary))
+            append(",\"decisions\":")
+            append(arrJson(decisions))
+            append(",\"openItems\":")
+            append(arrJson(openItems))
+            append(",\"pushToPhone\":true}")
+        }
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/context/ingest")
+            .header("Authorization", "Bearer $deviceToken")
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            raw
         }
     }
 
