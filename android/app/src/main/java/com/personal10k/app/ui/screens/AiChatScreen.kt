@@ -574,7 +574,7 @@ fun AiChatScreen(
                         .padding(
                             start = 24.dp,
                             end = 24.dp,
-                            top = statusBarTopDp + 96.dp,
+                            top = statusBarTopDp + 86.dp,
                             bottom = 32.dp
                         ),
                     verticalArrangement = Arrangement.Center,
@@ -646,7 +646,7 @@ fun AiChatScreen(
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
-                        top = statusBarTopDp + 96.dp,
+                        top = statusBarTopDp + 86.dp,
                         bottom = 16.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -722,19 +722,19 @@ fun AiChatScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(statusBarTopDp + 104.dp)
+                    .height(statusBarTopDp + 92.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
                             0.0f to chatBg.copy(alpha = 0.96f),
-                            0.42f to chatBg.copy(alpha = 0.78f),
-                            0.78f to chatBg.copy(alpha = 0.24f),
+                            0.45f to chatBg.copy(alpha = 0.78f),
+                            0.80f to chatBg.copy(alpha = 0.22f),
                             1.0f to Color.Transparent
                         )
                     )
             )
 
-            // Floating Borderless Controls: Back circle (Left) — Enlarged Animated Jingjing + Pill (Center) — Settings circle (Right)
+            // Floating Borderless Controls: Back circle (Left) — Pure Enlarged Animated Jingjing (Center) — Settings circle (Right)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -744,8 +744,7 @@ fun AiChatScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = 6.dp)
+                        .align(Alignment.CenterStart)
                         .size(40.dp)
                         .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
                         .clip(CircleShape)
@@ -762,46 +761,17 @@ fun AiChatScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showHistorySheet = true
-                        },
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    JingjingPetAvatar(
-                        state = petState,
-                        size = 64.dp,
-                        interactive = false
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 52.dp)
-                            .shadow(if (palette.isDark) 0.dp else 4.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
-                            .clip(CircleShape)
-                            .background(floatBtnBg)
-                            .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
-                            .padding(horizontal = 11.dp, vertical = 2.5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "鲸鲸",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.ink
-                        )
-                    }
-                }
+                JingjingPetAvatar(
+                    state = petState,
+                    size = 68.dp,
+                    interactive = true,
+                    onTap = { showHistorySheet = true },
+                    modifier = Modifier.align(Alignment.Center)
+                )
 
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 6.dp)
+                        .align(Alignment.CenterEnd)
                         .size(40.dp)
                         .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
                         .clip(CircleShape)
