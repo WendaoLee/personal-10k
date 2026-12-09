@@ -15,6 +15,7 @@ import com.personal10k.app.data.ai.DeepSeekBalanceResult
 import com.personal10k.app.data.ai.DeepSeekClient
 import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.ImageEncoder
+import com.personal10k.app.data.ai.TimelineSessionBlock
 import com.personal10k.app.data.ai.UserMemoryBundle
 import com.personal10k.app.data.ai.UserMemoryEngine
 import com.personal10k.app.data.ai.WavAudioPlayer
@@ -48,7 +49,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 import java.util.UUID
+
+data class AiScrollTarget(
+    val sessionId: String,
+    val messageId: String? = null,
+    val nonce: Long = System.nanoTime()
+)
 
 data class UiBanner(val message: String, val isError: Boolean = false, val id: Long = System.currentTimeMillis())
 
@@ -80,6 +88,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activeAiJob: Job? = null
     private var hasRestoredInitialAiSession = false
     private var userStartedNewAiChat = false
+    private var activeAiSessionDate: String = LocalDate.now().toString()
+    private var activeAiLastMsgAtMs: Long = 0L
     private val distilledTurnMarks = HashMap<String, Int>()
 
     private val _credentials = MutableStateFlow(creds.getCredentials())
@@ -111,6 +121,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val aiMessages: StateFlow<List<AiChatMessage>> = _aiMessages.asStateFlow()
+
+    private val _aiPastTimelineBlocks = MutableStateFlow<List<TimelineSessionBlock>>(emptyList())
+    val aiPastTimelineBlocks: StateFlow<List<TimelineSessionBlock>> = _aiPastTimelineBlocks.asStateFlow()
+
+    private val _aiScrollTarget = MutableStateFlow<AiScrollTarget?>(null)
+    val aiScrollTarget: StateFlow<AiScrollTarget?> = _aiScrollTarget.asStateFlow()
 
     private val _aiSearchHits = MutableStateFlow<List<ConversationSearchHit>>(emptyList())
     val aiSearchHits: StateFlow<List<ConversationSearchHit>> = _aiSearchHits.asStateFlow()
@@ -233,6 +249,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         maybeCheckUpdatesSilently()
     }
 
+    private suspend fun refreshPastTimeline(includeSessionId: String? = null) {
+        val excludeId = _activeAiSessionId.value
+        _aiPastTimelineBlocks.value = aiMemory.loadPastTimelineBlocks(
+            excludeSessionId = excludeId,
+            includeSessionId = includeSessionId
+        )
+    }
+
     private fun restoreLatestAiSession() {
         viewModelScope.launch {
             runCatching {
@@ -242,9 +266,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (msgs.isNotEmpty()) {
                         _activeAiSessionId.value = latest.id
                         _aiMessages.value = msgs
+                        activeAiSessionDate = latest.sessionDate
+                        activeAiLastMsgAtMs = latest.updatedAt
                         hasRestoredInitialAiSession = true
                     }
                 }
+                refreshPastTimeline()
             }
         }
     }
@@ -899,23 +926,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hasRestoredInitialAiSession = true
 
         val prevId = _activeAiSessionId.value
-        val prevMsgs = _aiMessages.value
+        val prevMsgs = _aiMessages.value.filterNot { it.isStreaming }
         val userTurns = prevMsgs.count { it.role == "user" }
 
-        // Auto-distill outgoing session in background if >= 2 turns and DeepSeek is configured
-        if (userTurns >= 2 && _aiConfig.value.isConfigured) {
+        if (prevMsgs.isNotEmpty()) {
+            val existingMeta = aiSessions.value.firstOrNull { it.id == prevId }
+            val fallbackTitle = prevMsgs.firstOrNull { it.role == "user" }?.text
+                ?.replace(Regex("\\s+"), " ")?.trim()?.take(24)?.ifBlank { "历史对话" } ?: "历史对话"
+            val blockSession = existingMeta ?: AiSessionEntity(
+                id = prevId,
+                title = fallbackTitle,
+                summary = "",
+                sessionDate = activeAiSessionDate,
+                turnCount = userTurns,
+                createdAt = activeAiLastMsgAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+            // Keep outgoing session seamlessly visible above in the continuous stream
+            val alreadyInPast = _aiPastTimelineBlocks.value.any { it.session.id == prevId }
+            if (!alreadyInPast) {
+                _aiPastTimelineBlocks.value = _aiPastTimelineBlocks.value + TimelineSessionBlock(blockSession, prevMsgs)
+            }
             viewModelScope.launch {
-                val existing = aiMemory.getSession(prevId)
-                if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
-                    distillSessionInternal(prevId, manual = false)
+                aiMemory.saveActiveSession(prevId, prevMsgs)
+                if (userTurns >= 2 && _aiConfig.value.isConfigured) {
+                    val existing = aiMemory.getSession(prevId)
+                    if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
+                        distillSessionInternal(prevId, manual = false)
+                    }
                 }
+                refreshPastTimeline()
             }
         }
 
         _activeAiSessionId.value = UUID.randomUUID().toString()
         _aiMessages.value = emptyList()
+        activeAiSessionDate = LocalDate.now().toString()
+        activeAiLastMsgAtMs = 0L
         _aiPendingImages.value = emptyList()
         _aiPendingDocs.value = emptyList()
+        _banner.value = UiBanner("已开启新话题，历史记录可向上滚动查看")
     }
 
     fun onLeaveAiChat() {
@@ -932,19 +982,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openAiSession(sessionId: String) {
-        if (_isAiSending.value) return
-        audioPlayer.stop()
-        _speakingMessageId.value = null
-        userStartedNewAiChat = false
-        hasRestoredInitialAiSession = true
+    fun jumpToAiTarget(sessionId: String, messageId: String? = null) {
         viewModelScope.launch {
-            val msgs = aiMemory.loadSessionMessages(sessionId)
-            _activeAiSessionId.value = sessionId
-            _aiMessages.value = msgs
-            _aiPendingImages.value = emptyList()
-            _aiPendingDocs.value = emptyList()
+            val inCurrent = sessionId == _activeAiSessionId.value
+            val inPast = _aiPastTimelineBlocks.value.any { it.session.id == sessionId }
+            if (!inCurrent && !inPast) {
+                refreshPastTimeline(includeSessionId = sessionId)
+            }
+            _aiScrollTarget.value = AiScrollTarget(
+                sessionId = sessionId,
+                messageId = messageId,
+                nonce = System.nanoTime()
+            )
         }
+    }
+
+    fun clearAiScrollTarget() {
+        _aiScrollTarget.value = null
+    }
+
+    fun openAiSession(sessionId: String) {
+        jumpToAiTarget(sessionId = sessionId, messageId = null)
     }
 
     fun deleteAiSession(sessionId: String) {
@@ -955,7 +1013,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasRestoredInitialAiSession = true
                 _activeAiSessionId.value = UUID.randomUUID().toString()
                 _aiMessages.value = emptyList()
+                activeAiLastMsgAtMs = 0L
             }
+            refreshPastTimeline()
             _aiSearchHits.value = _aiSearchHits.value.filterNot { it.sessionId == sessionId }
             _banner.value = UiBanner("已删除该条对话记录")
             syncAiMemoryNow(silent = true)
@@ -964,7 +1024,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun searchAiHistory(query: String) {
         viewModelScope.launch {
-            _aiSearchHits.value = aiMemory.searchConversations(query = query, limit = 30)
+            _aiSearchHits.value = aiMemory.searchMessagesForJump(query = query, limit = 40)
         }
     }
 
@@ -1192,10 +1252,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (msgs.isNotEmpty()) {
                             _activeAiSessionId.value = latest.id
                             _aiMessages.value = msgs
+                            activeAiSessionDate = latest.sessionDate
+                            activeAiLastMsgAtMs = latest.updatedAt
                             hasRestoredInitialAiSession = true
                         }
                     }
                 }
+                refreshPastTimeline()
                 if (!silent) {
                     _banner.value = UiBanner("对话与记忆已同步到服务器")
                 }
@@ -1230,7 +1293,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val docs = _aiPendingDocs.value
         if (text.isEmpty() && images.isEmpty() && docs.isEmpty()) return
 
+        val nowMs = System.currentTimeMillis()
+        val todayStr = LocalDate.now().toString()
+        val prevMsgs = _aiMessages.value.filterNot { it.isStreaming }
+        val shouldRollover = prevMsgs.isNotEmpty() && (
+            todayStr != activeAiSessionDate ||
+                (activeAiLastMsgAtMs > 0L && nowMs - activeAiLastMsgAtMs >= 4L * 3600L * 1000L)
+            )
+
+        if (shouldRollover) {
+            val oldSid = _activeAiSessionId.value
+            val oldUserTurns = prevMsgs.count { it.role == "user" }
+            val existingMeta = aiSessions.value.firstOrNull { it.id == oldSid }
+            val fallbackTitle = prevMsgs.firstOrNull { it.role == "user" }?.text
+                ?.replace(Regex("\\s+"), " ")?.trim()?.take(24)?.ifBlank { "历史对话" } ?: "历史对话"
+            val blockSession = existingMeta ?: AiSessionEntity(
+                id = oldSid,
+                title = fallbackTitle,
+                summary = "",
+                sessionDate = activeAiSessionDate,
+                turnCount = oldUserTurns,
+                createdAt = activeAiLastMsgAtMs.takeIf { it > 0L } ?: nowMs,
+                updatedAt = activeAiLastMsgAtMs.takeIf { it > 0L } ?: nowMs
+            )
+            if (_aiPastTimelineBlocks.value.none { it.session.id == oldSid }) {
+                _aiPastTimelineBlocks.value = _aiPastTimelineBlocks.value + TimelineSessionBlock(blockSession, prevMsgs)
+            }
+            viewModelScope.launch {
+                aiMemory.saveActiveSession(oldSid, prevMsgs)
+                if (oldUserTurns >= 2 && cfg.isConfigured) {
+                    val existing = aiMemory.getSession(oldSid)
+                    if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
+                        distillSessionInternal(oldSid, manual = false)
+                    }
+                }
+            }
+            _activeAiSessionId.value = UUID.randomUUID().toString()
+            _aiMessages.value = emptyList()
+        }
+
         val currentSid = _activeAiSessionId.value
+        activeAiSessionDate = todayStr
+        activeAiLastMsgAtMs = nowMs
         userStartedNewAiChat = false
         hasRestoredInitialAiSession = true
         val historySnapshot = _aiMessages.value
@@ -1347,12 +1451,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isAiSending.value = false
     }
 
-    fun dismissAiDraft(msgId: String, draftId: String) {
-        _aiMessages.value = _aiMessages.value.map { msg ->
-            if (msg.id != msgId) msg
-            else msg.copy(drafts = msg.drafts.filterNot { it.id == draftId })
+    private fun mutateAiMessageAcrossTimeline(msgId: String, transform: (AiChatMessage) -> AiChatMessage) {
+        if (_aiMessages.value.any { it.id == msgId }) {
+            _aiMessages.value = _aiMessages.value.map { if (it.id == msgId) transform(it) else it }
+            persistActiveSessionAndSync()
+            return
         }
-        persistActiveSessionAndSync()
+        val hitBlock = _aiPastTimelineBlocks.value.firstOrNull { b -> b.messages.any { it.id == msgId } } ?: return
+        val updatedMsgs = hitBlock.messages.map { if (it.id == msgId) transform(it) else it }
+        _aiPastTimelineBlocks.value = _aiPastTimelineBlocks.value.map { b ->
+            if (b.session.id == hitBlock.session.id) b.copy(messages = updatedMsgs) else b
+        }
+        viewModelScope.launch {
+            aiMemory.saveActiveSession(hitBlock.session.id, updatedMsgs)
+            syncAiMemoryNow(silent = true)
+        }
+    }
+
+    fun dismissAiDraft(msgId: String, draftId: String) {
+        mutateAiMessageAcrossTimeline(msgId) { msg ->
+            msg.copy(drafts = msg.drafts.filterNot { it.id == draftId })
+        }
     }
 
     override fun onCleared() {
@@ -1363,11 +1482,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateAiDraft(msgId: String, updated: AiDraftEntry) {
-        _aiMessages.value = _aiMessages.value.map { msg ->
-            if (msg.id != msgId) msg
-            else msg.copy(drafts = msg.drafts.map { if (it.id == updated.id) updated else it })
+        mutateAiMessageAcrossTimeline(msgId) { msg ->
+            msg.copy(drafts = msg.drafts.map { if (it.id == updated.id) updated else it })
         }
-        persistActiveSessionAndSync()
     }
 
     fun commitAiDraft(msgId: String, draft: AiDraftEntry) {
@@ -1394,7 +1511,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun commitAllAiDrafts(msgId: String) {
-        val msg = _aiMessages.value.firstOrNull { it.id == msgId } ?: return
+        val msg = _aiMessages.value.firstOrNull { it.id == msgId }
+            ?: _aiPastTimelineBlocks.value.asSequence().flatMap { it.messages.asSequence() }.firstOrNull { it.id == msgId }
+            ?: return
         val targets = msg.drafts.filter { !it.committed && it.frozenWarning == null }
         if (targets.isEmpty()) return
         viewModelScope.launch {
@@ -1416,11 +1535,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (committedIds.isNotEmpty()) {
-                _aiMessages.value = _aiMessages.value.map { m ->
-                    if (m.id != msgId) m
-                    else m.copy(drafts = m.drafts.map { if (it.id in committedIds) it.copy(committed = true) else it })
+                mutateAiMessageAcrossTimeline(msgId) { m ->
+                    m.copy(drafts = m.drafts.map { if (it.id in committedIds) it.copy(committed = true) else it })
                 }
-                persistActiveSessionAndSync()
                 _aiCelebrateNonce.value += 1
                 _banner.value = UiBanner("已批量入账 $count 笔并同步")
                 syncNow(silent = true)

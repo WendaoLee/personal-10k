@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personal10k.app.R
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.EntrySyncStatus
 import com.personal10k.app.data.local.PendingEntryEntity
@@ -82,6 +83,8 @@ import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
+import com.personal10k.app.ui.theme.PlusJakartaSans
+import com.personal10k.app.ui.theme.SolarIcon
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
@@ -1231,12 +1234,16 @@ private fun WalletTxRow(
         }
     }
 
-    val (icon, iconTint, amtColor, signedVal) = when (tx.direction) {
-        "income" -> Quad(Icons.Rounded.ArrowDownward, palette.positive, palette.positive, abs(tx.amount))
-        "expense" -> Quad(Icons.Rounded.ArrowUpward, palette.negative, palette.ink, -abs(tx.amount))
-        "oci" -> Quad(Icons.Rounded.TrendingUp, palette.indigo, if (tx.amount >= 0) palette.positive else palette.negative, tx.amount)
-        "opening" -> Quad(Icons.Rounded.Flag, palette.teal, palette.ink2, tx.amount)
-        else -> Quad(Icons.Rounded.SwapHoriz, palette.accent, palette.accent, tx.amount)
+    val (iconRes, iconTint, amtColor, signedVal) = when {
+        tx.direction == "opening" -> Quad(R.drawable.ic_solar_flow_opening, palette.teal, palette.ink2, tx.amount)
+        tx.txType == "debt_repay" -> Quad(R.drawable.ic_solar_flow_debt, palette.warn, palette.ink, abs(tx.amount))
+        tx.txType == "reimburse_pay" || tx.txType == "reimburse_get" ->
+            Quad(R.drawable.ic_solar_flow_reimburse, Color(0xFF0D9488), if (tx.txType == "reimburse_get") palette.positive else palette.ink, abs(tx.amount))
+        tx.direction == "oci" && tx.amount >= 0 -> Quad(R.drawable.ic_solar_flow_oci_up, palette.indigo, palette.positive, tx.amount)
+        tx.direction == "oci" -> Quad(R.drawable.ic_solar_flow_oci_down, palette.indigo, palette.negative, tx.amount)
+        tx.direction == "income" -> Quad(R.drawable.ic_solar_flow_in, palette.positive, palette.positive, abs(tx.amount))
+        tx.direction == "expense" -> Quad(R.drawable.ic_solar_flow_out, palette.negative, palette.ink, -abs(tx.amount))
+        else -> Quad(R.drawable.ic_solar_flow_transfer, palette.accent, palette.accent, tx.amount)
     }
 
     Row(
@@ -1248,13 +1255,10 @@ private fun WalletTxRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(iconTint.copy(alpha = 0.14f)),
+            modifier = Modifier.size(32.dp),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+            SolarIcon(iconRes = iconRes, tint = iconTint, size = 30.dp)
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1285,7 +1289,8 @@ private fun WalletTxRow(
         Text(
             text = MoneyFmt.amount(signedVal, masked = masked, signed = tx.direction in setOf("income", "expense", "oci")),
             style = TextStyle(
-                fontSize = 14.5.sp,
+                fontFamily = PlusJakartaSans,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum"
             ),

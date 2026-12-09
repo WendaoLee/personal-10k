@@ -95,7 +95,8 @@ fun AiHistoryMemorySheet(
     distillingSessionId: String?,
     isSyncing: Boolean,
     onSearch: (String) -> Unit,
-    onOpenSession: (String) -> Unit,
+    onNewChat: () -> Unit,
+    onJumpToMessage: (sessionId: String, messageId: String?) -> Unit,
     onDistillSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onAddManualMemory: (sectionKey: String, text: String) -> Unit,
@@ -494,40 +495,62 @@ fun AiHistoryMemorySheet(
             }
 
             if (selectedTab == "history") {
-                // Local SQLite Linger CJK-bigram Search Bar
+                // Local SQLite message-level Search Bar + compact New Topic pill
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(softFill)
-                        .padding(horizontal = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text("搜索历史对话、保单、对账记录...", fontSize = 14.sp, color = palette.ink3, maxLines = 1)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(softFill)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(18.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text("搜索聊天记录，点击直达消息", fontSize = 13.5.sp, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = palette.ink, fontSize = 14.sp),
+                                cursorBrush = SolidColor(palette.accent),
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = palette.ink, fontSize = 14.sp),
-                            cursorBrush = SolidColor(palette.accent),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清空搜索",
+                                tint = palette.ink3,
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clickable { searchQuery = "" }
+                            )
+                        }
                     }
-                    if (searchQuery.isNotEmpty()) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "清空搜索",
-                            tint = palette.ink3,
-                            modifier = Modifier
-                                .size(17.dp)
-                                .clickable { searchQuery = "" }
-                        )
+                    Row(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.accentSoft)
+                            .clickable {
+                                onNewChat()
+                                onDismiss()
+                            }
+                            .padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                        Text("新话题", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
                     }
                 }
 
@@ -539,7 +562,7 @@ fun AiHistoryMemorySheet(
                                 .weight(1f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("未找到与「$searchQuery」相关的历史对话", fontSize = 14.sp, color = palette.ink3)
+                            Text("未找到与「$searchQuery」相关的消息", fontSize = 14.sp, color = palette.ink3)
                         }
                     } else {
                         LazyColumn(
@@ -547,33 +570,58 @@ fun AiHistoryMemorySheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 8.dp)
                         ) {
-                            items(searchHits, key = { it.sessionId }) { hit ->
+                            items(searchHits, key = { "${it.sessionId}_${it.matchedMessageId ?: it.matchedTurnIdx}" }) { hit ->
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(softFill)
                                         .clickable {
-                                            onOpenSession(hit.sessionId)
+                                            onJumpToMessage(hit.sessionId, hit.matchedMessageId)
                                             onDismiss()
                                         }
                                         .padding(13.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = hit.title,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = palette.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val roleTag = when (hit.matchedRole) {
+                                                "user" -> "你"
+                                                "assistant" -> "鲸鲸"
+                                                else -> null
+                                            }
+                                            if (roleTag != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(if (hit.matchedRole == "user") palette.accentSoft else palette.well)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = roleTag,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (hit.matchedRole == "user") palette.accent else palette.ink2
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = hit.title,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         Spacer(Modifier.width(8.dp))
                                         Text(
                                             text = hit.sessionDate,
@@ -633,7 +681,7 @@ fun AiHistoryMemorySheet(
                                                 shape = RoundedCornerShape(14.dp)
                                             )
                                             .clickable {
-                                                onOpenSession(sess.id)
+                                                onJumpToMessage(sess.id, null)
                                                 onDismiss()
                                             }
                                             .padding(horizontal = 13.dp, vertical = 11.dp),

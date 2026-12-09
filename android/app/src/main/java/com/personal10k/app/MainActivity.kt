@@ -81,8 +81,10 @@ import com.personal10k.app.ui.screens.BriefScreen
 import com.personal10k.app.ui.screens.LedgerScreen
 import com.personal10k.app.ui.screens.RecordScreen
 import com.personal10k.app.ui.screens.SettingsScreen
+import androidx.annotation.DrawableRes
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.Personal10KTheme
+import com.personal10k.app.ui.theme.SolarIcon
 import com.personal10k.app.ui.theme.resolveIsDark
 import kotlinx.coroutines.launch
 
@@ -159,7 +161,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class NavTab(val label: String, val icon: ImageVector, val showDot: Boolean = false)
+private data class NavTab(val label: String, @DrawableRes val iconRes: Int, val showDot: Boolean = false)
 
 @Composable
 private fun Personal10KAppRoot(vm: MainViewModel) {
@@ -211,6 +213,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val aiConfig by vm.aiConfig.collectAsState()
     val activeAiSessionId by vm.activeAiSessionId.collectAsState()
     val aiSessions by vm.aiSessions.collectAsState()
+    val aiPastTimelineBlocks by vm.aiPastTimelineBlocks.collectAsState()
+    val aiScrollTarget by vm.aiScrollTarget.collectAsState()
     val aiSearchHits by vm.aiSearchHits.collectAsState()
     val userMemory by vm.userMemory.collectAsState()
     val userMemorySnapshots by vm.userMemorySnapshots.collectAsState()
@@ -311,6 +315,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 aiConfig = aiConfig,
                 activeSessionId = activeAiSessionId,
                 sessions = aiSessions,
+                pastTimelineBlocks = aiPastTimelineBlocks,
+                scrollTarget = aiScrollTarget,
                 searchHits = aiSearchHits,
                 userMemory = userMemory,
                 memorySnapshots = userMemorySnapshots,
@@ -351,7 +357,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 onCommitDraft = vm::commitAiDraft,
                 onCommitAllDrafts = vm::commitAllAiDrafts,
                 onNewChat = vm::startNewAiChat,
-                onOpenSession = vm::openAiSession,
+                onJumpToMessage = vm::jumpToAiTarget,
+                onClearScrollTarget = vm::clearAiScrollTarget,
                 onDistillSession = vm::distillAiSession,
                 onDeleteSession = vm::deleteAiSession,
                 onSearchHistory = vm::searchAiHistory,
@@ -377,10 +384,10 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
         return
     }
     val tabs = listOf(
-        NavTab(if (plainTerm) "家底" else "财报", Icons.Rounded.AccountTree),
-        NavTab("记一笔", Icons.Rounded.AddCircleOutline),
-        NavTab("流水", Icons.Rounded.ReceiptLong, showDot = unsynced.isNotEmpty()),
-        NavTab("设置", Icons.Rounded.Settings, showDot = updateState.hasUpdate || authExpired)
+        NavTab(if (plainTerm) "家底" else "财报", R.drawable.ic_solar_nav_brief),
+        NavTab("记一笔", R.drawable.ic_solar_nav_record),
+        NavTab("流水", R.drawable.ic_solar_nav_ledger, showDot = unsynced.isNotEmpty()),
+        NavTab("设置", R.drawable.ic_solar_nav_settings, showDot = updateState.hasUpdate || authExpired)
     )
 
     val topTitle = when (currentTab) {
@@ -542,11 +549,11 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                             verticalArrangement = Arrangement.Center
                         ) {
                             Box {
-                                Icon(
-                                    imageVector = tab.icon,
+                                SolarIcon(
+                                    iconRes = tab.iconRes,
                                     contentDescription = tab.label,
                                     tint = if (active) palette.accent else palette.ink3,
-                                    modifier = Modifier.size(23.dp)
+                                    size = 24.dp
                                 )
                                 if (tab.showDot) {
                                     Box(

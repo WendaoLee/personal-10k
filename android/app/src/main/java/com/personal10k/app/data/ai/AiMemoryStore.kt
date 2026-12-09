@@ -26,7 +26,14 @@ data class ConversationSearchHit(
     val turnCount: Int,
     val matchedTurnIdx: Int,
     val snippet: String,
-    val score: Double
+    val score: Double,
+    val matchedMessageId: String? = null,
+    val matchedRole: String? = null
+)
+
+data class TimelineSessionBlock(
+    val session: AiSessionEntity,
+    val messages: List<AiChatMessage>
 )
 
 data class UserMemoryBundle(
@@ -335,6 +342,91 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
 
     suspend fun getLatestActiveSession(): AiSessionEntity? = withContext(Dispatchers.IO) {
         dao.getActiveSessions().firstOrNull()
+    }
+
+    /**
+     * Loads earlier sessions (oldest -> newest) for the continuous scrolling companion stream.
+     * Excludes the currently active session (which lives in live ViewModel state for LLM context).
+     */
+    suspend fun loadPastTimelineBlocks(
+        excludeSessionId: String,
+        includeSessionId: String? = null,
+        limitSessions: Int = 35
+    ): List<TimelineSessionBlock> = withContext(Dispatchers.IO) {
+        val allActive = dao.getActiveSessions().filter { it.id != excludeSessionId }
+        val picked = LinkedHashMap<String, AiSessionEntity>()
+        allActive.take(limitSessions).forEach { picked[it.id] = it }
+        if (!includeSessionId.isNullOrBlank() && includeSessionId != excludeSessionId && !picked.containsKey(includeSessionId)) {
+            allActive.firstOrNull { it.id == includeSessionId }?.let { picked[it.id] = it }
+        }
+        picked.values
+            .sortedBy { it.createdAt }
+            .mapNotNull { sess ->
+                val msgs = loadSessionMessages(sess.id)
+                if (msgs.isEmpty()) null else TimelineSessionBlock(session = sess, messages = msgs)
+            }
+    }
+
+    /**
+     * Exact message-level search across all sessions (including current active session)
+     * so tapping a hit scrolls directly to that specific message and highlights it.
+     */
+    suspend fun searchMessagesForJump(
+        query: String,
+        limit: Int = 40
+    ): List<ConversationSearchHit> = withContext(Dispatchers.IO) {
+        val qTrim = query.trim()
+        if (qTrim.isEmpty()) return@withContext emptyList()
+        val sessions = dao.getActiveSessions()
+        if (sessions.isEmpty()) return@withContext emptyList()
+        val qLower = qTrim.lowercase()
+        val rawTokens = tokenizeLinger(qTrim).distinct().take(16)
+        if (rawTokens.isEmpty()) return@withContext emptyList()
+
+        val hits = mutableListOf<ConversationSearchHit>()
+        for (sess in sessions) {
+            val msgs = dao.getMessages(sess.id)
+            var matchedInSess = 0
+            // Scan newest messages first within each session
+            for (m in msgs.asReversed()) {
+                if (m.isError || m.text.isBlank()) continue
+                val textLower = m.text.lowercase()
+                var score = 0.0
+                if (textLower.contains(qLower)) score += 6.0
+                var tokenMatches = 0
+                for (tok in rawTokens) {
+                    if (tok.length >= 2 && textLower.contains(tok)) {
+                        tokenMatches++
+                        score += 1.5
+                    } else if (tok.length == 1 && rawTokens.size == 1 && textLower.contains(tok)) {
+                        tokenMatches++
+                        score += 1.0
+                    }
+                }
+                if (score <= 0.0) continue
+                // Require reasonable coverage for multi-token queries unless exact substring hit
+                if (!textLower.contains(qLower) && rawTokens.size >= 3 && tokenMatches < 2) continue
+
+                hits.add(
+                    ConversationSearchHit(
+                        sessionId = sess.id,
+                        title = sess.title,
+                        summary = sess.summary,
+                        sessionDate = sess.sessionDate,
+                        turnCount = sess.turnCount,
+                        matchedTurnIdx = m.seq,
+                        snippet = buildCenteredSnippet(m.text, qTrim, rawTokens, radius = 48),
+                        score = score + (m.createdAt.toDouble() / 1e14),
+                        matchedMessageId = m.id,
+                        matchedRole = m.role
+                    )
+                )
+                matchedInSess++
+                if (matchedInSess >= 4) break
+            }
+            if (hits.size >= limit * 2) break
+        }
+        hits.sortedByDescending { it.score }.take(limit)
     }
 
     suspend fun getSession(sessionId: String): AiSessionEntity? = withContext(Dispatchers.IO) {

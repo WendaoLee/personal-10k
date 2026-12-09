@@ -9,6 +9,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -143,6 +144,7 @@ import com.personal10k.app.data.ai.AiDraftEntry
 import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.ConversationSearchHit
 import com.personal10k.app.data.ai.EncodedImage
+import com.personal10k.app.data.ai.TimelineSessionBlock
 import com.personal10k.app.data.ai.UserMemoryBundle
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.AiSessionEntity
@@ -150,6 +152,7 @@ import com.personal10k.app.data.local.AiSessionFactEntity
 import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.security.AiConfig
+import com.personal10k.app.ui.AiScrollTarget
 import com.personal10k.app.ui.components.JingjingPetAvatar
 import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.components.MarkdownText
@@ -166,12 +169,36 @@ import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.math.abs
 
+private sealed class ChatTimelineItem(val key: String, val sessionId: String) {
+    class SessionDivider(
+        sessionId: String,
+        val label: String
+    ) : ChatTimelineItem("div_$sessionId", sessionId)
+
+    class UserMsg(
+        sessionId: String,
+        val msg: AiChatMessage
+    ) : ChatTimelineItem("u_${sessionId}_${msg.id}", sessionId)
+
+    class AssistantMsg(
+        sessionId: String,
+        val msg: AiChatMessage
+    ) : ChatTimelineItem("a_${sessionId}_${msg.id}", sessionId)
+
+    class AssistantDrafts(
+        sessionId: String,
+        val msg: AiChatMessage
+    ) : ChatTimelineItem("d_${sessionId}_${msg.id}", sessionId)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiChatScreen(
     aiConfig: AiConfig,
     activeSessionId: String,
     sessions: List<AiSessionEntity>,
+    pastTimelineBlocks: List<TimelineSessionBlock>,
+    scrollTarget: AiScrollTarget?,
     searchHits: List<ConversationSearchHit>,
     userMemory: UserMemoryBundle,
     memorySnapshots: List<UserMemorySnapshotEntity>,
@@ -212,7 +239,8 @@ fun AiChatScreen(
     onCommitDraft: (msgId: String, draft: AiDraftEntry) -> Unit,
     onCommitAllDrafts: (msgId: String) -> Unit,
     onNewChat: () -> Unit,
-    onOpenSession: (String) -> Unit,
+    onJumpToMessage: (sessionId: String, messageId: String?) -> Unit,
+    onClearScrollTarget: () -> Unit,
     onDistillSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSearchHistory: (String) -> Unit,
@@ -355,9 +383,53 @@ fun AiChatScreen(
         }
     }
 
-    val totalListItems: Int = remember(messages) {
-        messages.fold(0) { acc, m -> acc + if (m.role != "user" && m.drafts.isNotEmpty()) 2 else 1 }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var didInitialScroll by remember { mutableStateOf(false) }
+
+    val timelineItems: List<ChatTimelineItem> = remember(pastTimelineBlocks, messages, activeSessionId, sessions) {
+        val out = ArrayList<ChatTimelineItem>()
+        for (block in pastTimelineBlocks) {
+            if (block.messages.isEmpty()) continue
+            val shortDate = block.session.sessionDate.removePrefix("${LocalDate.now().year}-")
+            val dividerTitle = block.session.title.takeIf { it.isNotBlank() && it != "新对话" }
+            val label = if (dividerTitle != null) "$shortDate · $dividerTitle" else shortDate
+            out.add(ChatTimelineItem.SessionDivider(block.session.id, label))
+            for (m in block.messages) {
+                if (m.role == "user") {
+                    out.add(ChatTimelineItem.UserMsg(block.session.id, m))
+                } else {
+                    out.add(ChatTimelineItem.AssistantMsg(block.session.id, m))
+                    if (m.drafts.isNotEmpty()) {
+                        out.add(ChatTimelineItem.AssistantDrafts(block.session.id, m))
+                    }
+                }
+            }
+        }
+        if (messages.isNotEmpty()) {
+            if (pastTimelineBlocks.isNotEmpty()) {
+                val activeMeta = sessions.firstOrNull { it.id == activeSessionId }
+                val datePart = (activeMeta?.sessionDate ?: LocalDate.now().toString()).removePrefix("${LocalDate.now().year}-")
+                val activeTitle = activeMeta?.title?.takeIf { it.isNotBlank() && it != "新对话" }
+                val label = if (activeTitle != null) "$datePart · $activeTitle" else "$datePart · 当前对话"
+                out.add(ChatTimelineItem.SessionDivider(activeSessionId, label))
+            }
+            for (m in messages) {
+                if (m.role == "user") {
+                    out.add(ChatTimelineItem.UserMsg(activeSessionId, m))
+                } else {
+                    out.add(ChatTimelineItem.AssistantMsg(activeSessionId, m))
+                    if (m.drafts.isNotEmpty()) {
+                        out.add(ChatTimelineItem.AssistantDrafts(activeSessionId, m))
+                    }
+                }
+            }
+        } else if (pastTimelineBlocks.isNotEmpty()) {
+            out.add(ChatTimelineItem.SessionDivider(activeSessionId, "新话题"))
+        }
+        out
     }
+
+    val totalListItems = timelineItems.size
 
     // Track whether the user is near the bottom so streaming NEVER yanks them away when reading history
     val isNearBottom by remember {
@@ -372,9 +444,17 @@ fun AiChatScreen(
         }
     }
 
-    // Jump to bottom whenever a new message turn is added
-    LaunchedEffect(messages.size) {
-        if (totalListItems > 0) {
+    // Initial jump to newest message on opening chat screen
+    LaunchedEffect(totalListItems) {
+        if (totalListItems > 0 && !didInitialScroll) {
+            listState.scrollToItem(totalListItems - 1, 100_000)
+            didInitialScroll = true
+        }
+    }
+
+    // Jump to bottom whenever a new message turn is added in current session
+    LaunchedEffect(messages.size, activeSessionId) {
+        if (totalListItems > 0 && didInitialScroll) {
             listState.scrollToItem(totalListItems - 1, 100_000)
         }
     }
@@ -385,6 +465,34 @@ fun AiChatScreen(
     LaunchedEffect(streamSig) {
         if (totalListItems > 0 && isNearBottom) {
             listState.scrollToItem(totalListItems - 1, 100_000)
+        }
+    }
+
+    // Exact message or session jump + brief animated halo highlight
+    LaunchedEffect(scrollTarget?.nonce, timelineItems.size) {
+        val target = scrollTarget ?: return@LaunchedEffect
+        if (timelineItems.isEmpty()) return@LaunchedEffect
+        val idx = if (!target.messageId.isNullOrBlank()) {
+            timelineItems.indexOfFirst { item ->
+                when (item) {
+                    is ChatTimelineItem.UserMsg -> item.msg.id == target.messageId
+                    is ChatTimelineItem.AssistantMsg -> item.msg.id == target.messageId
+                    else -> false
+                }
+            }
+        } else {
+            timelineItems.indexOfFirst { it.sessionId == target.sessionId }
+        }
+        if (idx >= 0) {
+            listState.animateScrollToItem(index = idx, scrollOffset = -40)
+            onClearScrollTarget()
+            if (!target.messageId.isNullOrBlank()) {
+                highlightedMessageId = target.messageId
+                delay(1800L)
+                if (highlightedMessageId == target.messageId) {
+                    highlightedMessageId = null
+                }
+            }
         }
     }
 
@@ -407,7 +515,8 @@ fun AiChatScreen(
             distillingSessionId = distillingSessionId,
             isSyncing = isSyncingMemory,
             onSearch = onSearchHistory,
-            onOpenSession = onOpenSession,
+            onNewChat = onNewChat,
+            onJumpToMessage = onJumpToMessage,
             onDistillSession = onDistillSession,
             onDeleteSession = onDeleteSession,
             onAddManualMemory = onAddManualMemory,
@@ -441,70 +550,45 @@ fun AiChatScreen(
             .fillMaxSize()
             .background(chatBg)
     ) {
-        // Ultra-Clean Minimalist Top Bar (no heavy icon circle borders)
+        // Minimalist 3-piece Top Bar: Back (Left) — Enlarged Animated Jingjing (Center -> History/Memory/Wiki) — API Settings (Right)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(chatBg)
                 .statusBarsPadding()
-                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            Row(
-                modifier = Modifier.align(Alignment.CenterStart),
-                verticalAlignment = Alignment.CenterVertically
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.CenterStart)
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        tint = palette.ink,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                IconButton(onClick = { showHistorySheet = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = "历史对话与记忆",
-                        tint = palette.ink2,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "返回",
+                    tint = palette.ink,
+                    modifier = Modifier.size(22.dp)
+                )
             }
 
-            // Center: Live animated Jingjing companion (tap to wave/wake; settings lives cleanly on right)
+            // Center: Enlarged live animated Jingjing; tap to open continuous Sessions / Memory / Wiki sheet
             JingjingPetAvatar(
                 state = petState,
-                size = 44.dp,
+                size = 60.dp,
                 interactive = true,
-                onTap = if (!aiConfig.isConfigured) onOpenAiSettings else null,
+                onTap = { showHistorySheet = true },
                 modifier = Modifier.align(Alignment.Center)
             )
 
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically
+            IconButton(
+                onClick = onOpenAiSettings,
+                modifier = Modifier.align(Alignment.CenterEnd)
             ) {
-                if (messages.isNotEmpty()) {
-                    IconButton(
-                        onClick = onNewChat,
-                        enabled = !isSending
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MapsUgc,
-                            contentDescription = "新对话",
-                            tint = palette.ink2,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
-                IconButton(onClick = onOpenAiSettings) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "设置",
-                        tint = if (!aiConfig.isConfigured) palette.accent else palette.ink2,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "设置",
+                    tint = if (!aiConfig.isConfigured) palette.accent else palette.ink2,
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
 
@@ -516,7 +600,7 @@ fun AiChatScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            if (messages.isEmpty()) {
+            if (timelineItems.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -591,25 +675,47 @@ fun AiChatScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    messages.forEach { msg ->
-                        if (msg.role == "user") {
-                            item(key = "u_${msg.id}") {
+                    itemsIndexed(timelineItems, key = { _, item -> item.key }) { _, item ->
+                        when (item) {
+                            is ChatTimelineItem.SessionDivider -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = hairline)
+                                    Text(
+                                        text = item.label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 220.dp)
+                                    )
+                                    HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = hairline)
+                                }
+                            }
+                            is ChatTimelineItem.UserMsg -> {
                                 UserMessageRow(
-                                    msg = msg,
+                                    msg = item.msg,
                                     bubbleBg = userBubbleBg,
-                                    bubbleInk = userBubbleInk
+                                    bubbleInk = userBubbleInk,
+                                    isHighlighted = highlightedMessageId == item.msg.id
                                 )
                             }
-                        } else {
-                            item(key = "a_body_${msg.id}") {
+                            is ChatTimelineItem.AssistantMsg -> {
                                 AssistantBodySection(
-                                    msg = msg,
+                                    msg = item.msg,
                                     useReasoner = useReasoner,
                                     hairline = hairline,
                                     softFill = softFill,
-                                    isSpeaking = speakingMessageId == msg.id,
-                                    isLoadingTts = loadingTtsMessageId == msg.id,
-                                    onToggleSpeak = { onToggleSpeak(msg.id, msg.text) },
+                                    isSpeaking = speakingMessageId == item.msg.id,
+                                    isLoadingTts = loadingTtsMessageId == item.msg.id,
+                                    isHighlighted = highlightedMessageId == item.msg.id,
+                                    onToggleSpeak = { onToggleSpeak(item.msg.id, item.msg.text) },
                                     onOpenUrl = { url ->
                                         runCatching {
                                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -617,21 +723,19 @@ fun AiChatScreen(
                                     }
                                 )
                             }
-                            if (msg.drafts.isNotEmpty()) {
-                                item(key = "a_drafts_${msg.id}") {
-                                    DraftGroupCard(
-                                        drafts = msg.drafts,
-                                        accNameMap = accNameMap,
-                                        accRowMap = accRowMap,
-                                        masked = masked,
-                                        softFill = softFill,
-                                        hairline = hairline,
-                                        onEdit = { d -> editingDraftPair = msg.id to d },
-                                        onDismiss = { d -> onDismissDraft(msg.id, d.id) },
-                                        onCommit = { d -> onCommitDraft(msg.id, d) },
-                                        onCommitAll = { onCommitAllDrafts(msg.id) }
-                                    )
-                                }
+                            is ChatTimelineItem.AssistantDrafts -> {
+                                DraftGroupCard(
+                                    drafts = item.msg.drafts,
+                                    accNameMap = accNameMap,
+                                    accRowMap = accRowMap,
+                                    masked = masked,
+                                    softFill = softFill,
+                                    hairline = hairline,
+                                    onEdit = { d -> editingDraftPair = item.msg.id to d },
+                                    onDismiss = { d -> onDismissDraft(item.msg.id, d.id) },
+                                    onCommit = { d -> onCommitDraft(item.msg.id, d) },
+                                    onCommitAll = { onCommitAllDrafts(item.msg.id) }
+                                )
                             }
                         }
                     }
@@ -1225,11 +1329,21 @@ private fun StarterRow(icon: ImageVector, text: String, fill: Color, onClick: ()
 private fun UserMessageRow(
     msg: AiChatMessage,
     bubbleBg: Color,
-    bubbleInk: Color
+    bubbleInk: Color,
+    isHighlighted: Boolean = false
 ) {
     val palette = LocalP10kPalette.current
+    val highlightBg by animateColorAsState(
+        targetValue = if (isHighlighted) palette.accent.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(360),
+        label = "userMsgHighlight"
+    )
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(highlightBg)
+            .padding(vertical = if (isHighlighted) 4.dp else 0.dp),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1289,6 +1403,7 @@ private fun AssistantBodySection(
     softFill: Color,
     isSpeaking: Boolean,
     isLoadingTts: Boolean,
+    isHighlighted: Boolean = false,
     onToggleSpeak: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
@@ -1296,6 +1411,11 @@ private fun AssistantBodySection(
     val clipboard = LocalClipboardManager.current
     var showReasoning by remember(msg.id) { mutableStateOf(false) }
     var copiedJustNow by remember(msg.id) { mutableStateOf(false) }
+    val highlightBg by animateColorAsState(
+        targetValue = if (isHighlighted) palette.accent.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = tween(360),
+        label = "assistantMsgHighlight"
+    )
 
     LaunchedEffect(copiedJustNow) {
         if (copiedJustNow) {
@@ -1313,7 +1433,14 @@ private fun AssistantBodySection(
 
     // Flat editorial layout directly on clean canvas (ZERO box-inside-box borders)
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(highlightBg)
+            .padding(
+                horizontal = if (isHighlighted) 8.dp else 0.dp,
+                vertical = if (isHighlighted) 6.dp else 0.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(

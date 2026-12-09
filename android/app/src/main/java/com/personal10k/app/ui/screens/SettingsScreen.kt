@@ -20,18 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.annotation.DrawableRes
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.Contrast
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Reorder
-import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -70,13 +60,15 @@ import com.personal10k.app.data.security.AiConfig
 import com.personal10k.app.data.security.PairedCredentials
 import com.personal10k.app.data.security.ThemeMode
 import com.personal10k.app.ui.UpdateUiState
+import com.personal10k.app.ui.components.JingjingPetAvatar
+import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.pairing.QrScannerDialog
 import com.personal10k.app.ui.theme.AppleCard
-import com.personal10k.app.ui.theme.AppleIconBadge
 import com.personal10k.app.ui.theme.AppleSectionHeader
 import com.personal10k.app.ui.theme.AppleSegmentedBar
 import com.personal10k.app.ui.theme.AppleToggle
 import com.personal10k.app.ui.theme.LocalP10kPalette
+import com.personal10k.app.ui.theme.SolarIcon
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.Locale
@@ -321,7 +313,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    AppleIconBadge(Icons.Rounded.SystemUpdate, Color(0xFF007AFF))
+                    SolarIcon(R.drawable.ic_solar_set_update, palette.accent, size = 24.dp)
                     Text(
                         text = "软件更新",
                         style = MaterialTheme.typography.bodyMedium,
@@ -358,19 +350,38 @@ fun SettingsScreen(
                         }
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenAiSettings)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    JingjingPetAvatar(
+                        state = JingjingState.IDLE,
+                        size = 26.dp,
+                        interactive = false,
+                        allowSleep = false
+                    )
+                    Text(
+                        text = "鲸鲸 AI",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.ink,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (aiConfig.isConfigured) "已配置" else "未配置",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.ink2
+                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
+                }
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
                 SettingsActionRow(
-                    icon = Icons.Rounded.AutoAwesome,
-                    badgeColor = palette.purple,
-                    title = "鲸鲸 AI",
-                    trailingText = if (aiConfig.isConfigured) "已配置" else "未配置",
-                    showChevron = true,
-                    onClick = onOpenAiSettings
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
-                SettingsActionRow(
-                    icon = Icons.Rounded.Reorder,
-                    badgeColor = palette.teal,
+                    iconRes = R.drawable.ic_solar_set_order,
+                    iconTint = palette.teal,
                     title = "账户顺序",
                     trailingText = defaultAccountName,
                     showChevron = true,
@@ -384,27 +395,27 @@ fun SettingsScreen(
             AppleSectionHeader("显示与隐私")
             AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                 SettingsSwitchRow(
-                    icon = Icons.Rounded.Translate,
-                    badgeColor = palette.indigo,
+                    iconRes = R.drawable.ic_solar_set_plain,
+                    iconTint = palette.indigo,
                     title = "白话术语",
                     checked = plainTerm,
                     onCheckedChange = { onTogglePlainTerm() }
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
                 SettingsSwitchRow(
-                    icon = Icons.Rounded.VisibilityOff,
-                    badgeColor = palette.accent,
+                    iconRes = R.drawable.ic_solar_set_mask,
+                    iconTint = palette.accent,
                     title = "隐藏金额",
                     checked = masked,
                     onCheckedChange = { onToggleMask() }
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        AppleIconBadge(Icons.Rounded.Contrast, Color(0xFF636366))
+                        SolarIcon(R.drawable.ic_solar_set_theme, palette.ink2, size = 24.dp)
                         Text("外观", style = MaterialTheme.typography.bodyMedium, color = palette.ink)
                     }
                     Spacer(Modifier.height(10.dp))
@@ -426,33 +437,33 @@ fun SettingsScreen(
             AppleSectionHeader("数据与设备")
             AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
                 SettingsActionRow(
-                    icon = Icons.Rounded.Download,
-                    badgeColor = palette.positive,
+                    iconRes = R.drawable.ic_solar_set_export,
+                    iconTint = palette.positive,
                     title = "导出账本",
                     showChevron = true,
                     onClick = { exportLauncher.launch("personal-10k-mobile-${LocalDate.now()}.beancount") }
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
                 SettingsActionRow(
-                    icon = Icons.Rounded.QrCodeScanner,
-                    badgeColor = palette.teal,
+                    iconRes = R.drawable.ic_solar_set_qr,
+                    iconTint = palette.teal,
                     title = "重新扫码配对",
                     showChevron = true,
                     onClick = { showScanner = true }
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
                 SettingsActionRow(
-                    icon = Icons.Rounded.CloudDone,
-                    badgeColor = palette.accent,
+                    iconRes = R.drawable.ic_solar_set_device,
+                    iconTint = palette.accent,
                     title = "设备编号",
                     trailingText = credentials?.deviceId ?: "—",
                     showChevron = false,
                     onClick = {}
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.border)
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
                 SettingsActionRow(
-                    icon = Icons.Rounded.LinkOff,
-                    badgeColor = palette.negative,
+                    iconRes = R.drawable.ic_solar_set_unbind,
+                    iconTint = palette.negative,
                     title = "解除设备绑定",
                     titleColor = palette.negative,
                     showChevron = false,
@@ -467,8 +478,8 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsSwitchRow(
-    icon: ImageVector,
-    badgeColor: Color,
+    @DrawableRes iconRes: Int,
+    iconTint: Color,
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
@@ -481,7 +492,7 @@ private fun SettingsSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AppleIconBadge(icon, badgeColor)
+        SolarIcon(iconRes, iconTint, size = 24.dp)
         Text(
             text = title,
             style = MaterialTheme.typography.bodyMedium,
@@ -494,8 +505,8 @@ private fun SettingsSwitchRow(
 
 @Composable
 private fun SettingsActionRow(
-    icon: ImageVector,
-    badgeColor: Color,
+    @DrawableRes iconRes: Int,
+    iconTint: Color,
     title: String,
     trailingText: String? = null,
     titleColor: Color? = null,
@@ -511,7 +522,7 @@ private fun SettingsActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AppleIconBadge(icon, badgeColor)
+        SolarIcon(iconRes, iconTint, size = 24.dp)
         Text(
             text = title,
             style = MaterialTheme.typography.bodyMedium,

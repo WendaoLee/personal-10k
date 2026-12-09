@@ -67,10 +67,12 @@ import androidx.compose.ui.unit.sp
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
-import com.personal10k.app.ui.theme.AppleIconBadge
+import androidx.annotation.DrawableRes
+import com.personal10k.app.R
 import com.personal10k.app.ui.theme.AppleSegmentedBar
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import com.personal10k.app.ui.theme.MoneyFmt
+import com.personal10k.app.ui.theme.SolarIcon
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -82,8 +84,8 @@ private data class TxTypeSpec(
     val code: String,
     val stdLabel: String,
     val plainLabel: String,
-    val icon: ImageVector = Icons.Rounded.Receipt,
-    val badgeColor: Color = Color(0xFF007AFF),
+    @DrawableRes val iconRes: Int = R.drawable.ic_solar_flow_reimburse,
+    val badgeColor: Color = Color(0xFF2563EB),
     val needsCategory: Boolean = true,
     val needsPayAccount: Boolean = true,
     val allowNegative: Boolean = false
@@ -96,11 +98,11 @@ private val PRIMARY_TYPES = listOf(
 )
 
 private val MORE_TYPES = listOf(
-    TxTypeSpec("debt_repay", "偿还负债", "还债", Icons.Rounded.AccountBalance, Color(0xFFFF9500)),
-    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", Icons.Rounded.Receipt, Color(0xFF007AFF), needsCategory = false),
-    TxTypeSpec("reimburse_get", "应收回款", "报销回款", Icons.Rounded.Payments, Color(0xFF34C759), needsCategory = false),
-    TxTypeSpec("mtm_stock", "股票市值重估", "股票市值更新", Icons.Rounded.ShowChart, Color(0xFF5856D6), needsCategory = true, needsPayAccount = false, allowNegative = true),
-    TxTypeSpec("mtm_ins", "保单市值重估", "保单估值更新", Icons.Rounded.Shield, Color(0xFF30B0C7), needsCategory = true, needsPayAccount = false, allowNegative = true)
+    TxTypeSpec("debt_repay", "偿还负债", "还债", R.drawable.ic_solar_flow_debt, Color(0xFFEA580C)),
+    TxTypeSpec("reimburse_pay", "应收垫付", "报销垫付", R.drawable.ic_solar_flow_reimburse, Color(0xFF0D9488), needsCategory = false),
+    TxTypeSpec("reimburse_get", "应收回款", "报销回款", R.drawable.ic_solar_flow_in, Color(0xFF16A34A), needsCategory = false),
+    TxTypeSpec("mtm_stock", "股票市值重估", "股票市值更新", R.drawable.ic_solar_flow_oci_up, Color(0xFF6366F1), needsCategory = true, needsPayAccount = false, allowNegative = true),
+    TxTypeSpec("mtm_ins", "保单市值重估", "保单估值更新", R.drawable.ic_solar_cat_insurance, Color(0xFF0891B2), needsCategory = true, needsPayAccount = false, allowNegative = true)
 )
 
 private data class PickerAccount(
@@ -316,7 +318,7 @@ fun RecordScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            AppleIconBadge(spec.icon, spec.badgeColor, size = 34.dp, cornerRadius = 9.dp)
+                            SolarIcon(spec.iconRes, spec.badgeColor, size = 28.dp)
                             Text(
                                 text = if (plainTerm) spec.plainLabel else spec.stdLabel,
                                 style = MaterialTheme.typography.bodyMedium,

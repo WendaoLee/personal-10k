@@ -26,23 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CreditCard
-import androidx.compose.material.icons.rounded.DirectionsBus
-import androidx.compose.material.icons.rounded.Flight
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LocalHospital
-import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.Restaurant
-import androidx.compose.material.icons.rounded.Savings
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.ShoppingBag
-import androidx.compose.material.icons.rounded.ShowChart
-import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -65,6 +48,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,57 +84,72 @@ data class P10kPalette(
 
 private val AppleLightPalette = P10kPalette(
     isDark = false,
-    canvas = Color(0xFFF2F2F7),
+    canvas = Color(0xFFF3F4F6),
     surface = Color(0xFFFFFFFF),
-    surfaceAlt = Color(0xFFF9F9FB),
-    well = Color(0xFFE5E5EA),
-    ink = Color(0xFF000000),
-    ink2 = Color(0xFF636366),
-    ink3 = Color(0xFF8E8E93),
-    border = Color(0xFFC6C6C8).copy(alpha = 0.55f),
-    accent = Color(0xFF007AFF),
-    accentSoft = Color(0xFFE8F2FF),
-    indigo = Color(0xFF5856D6),
-    purple = Color(0xFFAF52DE),
-    teal = Color(0xFF30B0C7),
-    positive = Color(0xFF34C759),
-    negative = Color(0xFFFF3B30),
-    warn = Color(0xFFFF9500)
+    surfaceAlt = Color(0xFFF8FAFC),
+    well = Color(0xFFEBEEF2),
+    ink = Color(0xFF0F172A),
+    ink2 = Color(0xFF475569),
+    ink3 = Color(0xFF94A3B8),
+    border = Color(0xFFE6E9EF),
+    accent = Color(0xFF2563EB),
+    accentSoft = Color(0xFFEFF6FF),
+    indigo = Color(0xFF6366F1),
+    purple = Color(0xFF7C3AED),
+    teal = Color(0xFF0891B2),
+    positive = Color(0xFF16A34A),
+    negative = Color(0xFFEF4444),
+    warn = Color(0xFFEA580C)
 )
 
 private val AppleDarkPalette = P10kPalette(
     isDark = true,
-    canvas = Color(0xFF000000),
-    surface = Color(0xFF1C1C1E),
-    surfaceAlt = Color(0xFF242426),
-    well = Color(0xFF2C2C2E),
-    ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFAEAEB2),
-    ink3 = Color(0xFF8E8E93),
-    border = Color(0xFF38383A),
-    accent = Color(0xFF0A84FF),
-    accentSoft = Color(0xFF122742),
-    indigo = Color(0xFF5E5CE6),
-    purple = Color(0xFFBF5AF2),
-    teal = Color(0xFF40C8E0),
-    positive = Color(0xFF30D158),
-    negative = Color(0xFFFF453A),
-    warn = Color(0xFFFF9F0A)
+    canvas = Color(0xFF0B0B0E),
+    surface = Color(0xFF16161A),
+    surfaceAlt = Color(0xFF1E1E24),
+    well = Color(0xFF232329),
+    ink = Color(0xFFF8FAFC),
+    ink2 = Color(0xFF94A3B8),
+    ink3 = Color(0xFF64748B),
+    border = Color(0xFF27272E),
+    accent = Color(0xFF3B82F6),
+    accentSoft = Color(0xFF172554),
+    indigo = Color(0xFF818CF8),
+    purple = Color(0xFFA78BFA),
+    teal = Color(0xFF22D3EE),
+    positive = Color(0xFF22C55E),
+    negative = Color(0xFFF87171),
+    warn = Color(0xFFFB923C)
 )
 
 val LocalP10kPalette = staticCompositionLocalOf { AppleLightPalette }
 
-private val AppleTypography = Typography(
-    headlineSmall = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
-    titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.45).sp),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.25).sp),
-    bodyMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.15).sp),
-    bodySmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.05).sp),
-    labelMedium = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.1).sp),
-    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+val PlusJakartaSans = FontFamily(
+    Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold)
 )
 
-val TabularNumStyle = TextStyle(fontFeatureSettings = "tnum")
+private val AppleTypography = Typography(
+    displayLarge = TextStyle(fontFamily = PlusJakartaSans, fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
+    displayMedium = TextStyle(fontFamily = PlusJakartaSans, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp),
+    displaySmall = TextStyle(fontFamily = PlusJakartaSans, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
+    headlineLarge = TextStyle(fontFamily = PlusJakartaSans, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
+    headlineMedium = TextStyle(fontFamily = PlusJakartaSans, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+    headlineSmall = TextStyle(fontFamily = PlusJakartaSans, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+    titleLarge = TextStyle(fontFamily = PlusJakartaSans, fontSize = 21.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
+    titleMedium = TextStyle(fontFamily = PlusJakartaSans, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    titleSmall = TextStyle(fontFamily = PlusJakartaSans, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp),
+    bodyLarge = TextStyle(fontFamily = PlusJakartaSans, fontSize = 15.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.1).sp),
+    bodyMedium = TextStyle(fontFamily = PlusJakartaSans, fontSize = 14.5.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.1).sp),
+    bodySmall = TextStyle(fontFamily = PlusJakartaSans, fontSize = 12.5.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.05).sp),
+    labelLarge = TextStyle(fontFamily = PlusJakartaSans, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
+    labelMedium = TextStyle(fontFamily = PlusJakartaSans, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.05).sp),
+    labelSmall = TextStyle(fontFamily = PlusJakartaSans, fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+)
+
+val TabularNumStyle = TextStyle(fontFamily = PlusJakartaSans, fontFeatureSettings = "tnum")
 
 @Composable
 fun resolveIsDark(themeMode: ThemeMode): Boolean = when (themeMode) {
@@ -251,6 +250,22 @@ fun AppleSectionHeader(
             )
         }
     }
+}
+
+@Composable
+fun SolarIcon(
+    @DrawableRes iconRes: Int,
+    tint: Color,
+    size: Dp = 24.dp,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier
+) {
+    Icon(
+        painter = painterResource(id = iconRes),
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier.size(size)
+    )
 }
 
 @Composable
@@ -476,41 +491,40 @@ fun AccountBadge(
             modifier = Modifier
                 .size(size)
                 .clip(shape)
-                .background(vis.color.copy(alpha = if (palette.isDark) 0.22f else 0.13f)),
+                .background(vis.color.copy(alpha = if (palette.isDark) 0.14f else 0.08f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = vis.icon,
-                contentDescription = null,
+            SolarIcon(
+                iconRes = vis.iconRes,
                 tint = vis.color,
-                modifier = Modifier.size(size * 0.54f)
+                size = size * 0.66f
             )
         }
     }
 }
 
-data class CategoryVisual(val icon: ImageVector, val color: Color)
+data class CategoryVisual(@DrawableRes val iconRes: Int, val color: Color)
 
 object CategoryVisuals {
     fun forAccount(account: String, row: String, palette: P10kPalette): CategoryVisual {
         return when {
-            row == "X_FOOD" || account.contains("Food") -> CategoryVisual(Icons.Rounded.Restaurant, Color(0xFFFF9500))
-            row == "X_TRANSPORT" || account.contains("Transport") -> CategoryVisual(Icons.Rounded.DirectionsBus, Color(0xFF007AFF))
-            row == "X_HOUSING" || account.contains("Housing") -> CategoryVisual(Icons.Rounded.Home, Color(0xFF5856D6))
-            row == "X_HEALTH" || account.contains("Health") -> CategoryVisual(Icons.Rounded.LocalHospital, Color(0xFFFF3B30))
-            row == "X_GROWTH" || account.contains("Growth") -> CategoryVisual(Icons.Rounded.AutoAwesome, Color(0xFFAF52DE))
-            row == "X_TRAVEL" || account.contains("Travel") -> CategoryVisual(Icons.Rounded.Flight, Color(0xFF30B0C7))
-            row == "X_LIFESTYLE" || account.contains("Lifestyle") -> CategoryVisual(Icons.Rounded.ShoppingBag, Color(0xFFFF2D55))
-            row == "R_SALARY" || account.contains("Salary") -> CategoryVisual(Icons.Rounded.Work, Color(0xFF34C759))
-            row == "R_BONUS" || account.contains("Bonus") -> CategoryVisual(Icons.Rounded.Payments, Color(0xFF30B0C7))
-            row == "R_DIVIDEND" || row == "R_REALIZED" || account.contains("Investment") -> CategoryVisual(Icons.Rounded.ShowChart, Color(0xFF5856D6))
-            row == "A_MMF" -> CategoryVisual(Icons.Rounded.Savings, Color(0xFF34C759))
-            row == "A_CASH" -> CategoryVisual(Icons.Rounded.AccountBalanceWallet, Color(0xFF007AFF))
-            row == "A_INSURANCE" -> CategoryVisual(Icons.Rounded.Shield, Color(0xFF30B0C7))
-            row == "A_EQUITY" -> CategoryVisual(Icons.Rounded.ShowChart, Color(0xFF5856D6))
-            row == "L_CC" || account.contains("CreditCard") -> CategoryVisual(Icons.Rounded.CreditCard, Color(0xFFFF3B30))
-            account.startsWith("Liabilities") -> CategoryVisual(Icons.Rounded.AccountBalance, Color(0xFFFF9500))
-            else -> CategoryVisual(Icons.Rounded.ReceiptLong, palette.ink2)
+            row == "X_FOOD" || account.contains("Food") -> CategoryVisual(R.drawable.ic_solar_cat_food, Color(0xFFEA580C))
+            row == "X_TRANSPORT" || account.contains("Transport") -> CategoryVisual(R.drawable.ic_solar_cat_transport, Color(0xFF2563EB))
+            row == "X_HOUSING" || account.contains("Housing") -> CategoryVisual(R.drawable.ic_solar_cat_housing, Color(0xFF6366F1))
+            row == "X_HEALTH" || account.contains("Health") -> CategoryVisual(R.drawable.ic_solar_cat_health, Color(0xFFEF4444))
+            row == "X_GROWTH" || account.contains("Growth") -> CategoryVisual(R.drawable.ic_solar_cat_growth, Color(0xFF7C3AED))
+            row == "X_TRAVEL" || account.contains("Travel") -> CategoryVisual(R.drawable.ic_solar_cat_travel, Color(0xFF0891B2))
+            row == "X_LIFESTYLE" || account.contains("Lifestyle") -> CategoryVisual(R.drawable.ic_solar_cat_lifestyle, Color(0xFFEC4899))
+            row == "R_SALARY" || account.contains("Salary") -> CategoryVisual(R.drawable.ic_solar_cat_salary, Color(0xFF16A34A))
+            row == "R_BONUS" || account.contains("Bonus") -> CategoryVisual(R.drawable.ic_solar_cat_bonus, Color(0xFF0D9488))
+            row == "R_DIVIDEND" || row == "R_REALIZED" || account.contains("Investment") -> CategoryVisual(R.drawable.ic_solar_cat_invest, Color(0xFF6366F1))
+            row == "A_MMF" -> CategoryVisual(R.drawable.ic_solar_cat_mmf, Color(0xFF16A34A))
+            row == "A_CASH" -> CategoryVisual(R.drawable.ic_solar_cat_cash, Color(0xFF2563EB))
+            row == "A_INSURANCE" -> CategoryVisual(R.drawable.ic_solar_cat_insurance, Color(0xFF0891B2))
+            row == "A_EQUITY" -> CategoryVisual(R.drawable.ic_solar_cat_invest, Color(0xFF6366F1))
+            row == "L_CC" || account.contains("CreditCard") -> CategoryVisual(R.drawable.ic_solar_cat_card, Color(0xFFEF4444))
+            account.startsWith("Liabilities") -> CategoryVisual(R.drawable.ic_solar_cat_bank, Color(0xFFEA580C))
+            else -> CategoryVisual(R.drawable.ic_solar_cat_receipt, palette.ink2)
         }
     }
 }
