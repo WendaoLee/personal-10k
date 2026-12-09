@@ -28,6 +28,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,8 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +47,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -114,6 +118,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -484,7 +490,7 @@ fun AiChatScreen(
             timelineItems.indexOfFirst { it.sessionId == target.sessionId }
         }
         if (idx >= 0) {
-            listState.animateScrollToItem(index = idx, scrollOffset = -40)
+            listState.animateScrollToItem(index = idx, scrollOffset = 0)
             onClearScrollTarget()
             if (!target.messageId.isNullOrBlank()) {
                 highlightedMessageId = target.messageId
@@ -545,56 +551,16 @@ fun AiChatScreen(
         )
     }
 
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val floatBtnBg = if (palette.isDark) Color(0xFF1E1E24).copy(alpha = 0.90f) else Color.White.copy(alpha = 0.92f)
+    val floatBtnShadow = if (palette.isDark) 0.dp else 5.dp
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(chatBg)
     ) {
-        // Minimalist 3-piece Top Bar: Back (Left) — Enlarged Animated Jingjing (Center -> History/Memory/Wiki) — API Settings (Right)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(chatBg)
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.align(Alignment.CenterStart)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = palette.ink,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            // Center: Enlarged live animated Jingjing; tap to open continuous Sessions / Memory / Wiki sheet
-            JingjingPetAvatar(
-                state = petState,
-                size = 60.dp,
-                interactive = true,
-                onTap = { showHistorySheet = true },
-                modifier = Modifier.align(Alignment.Center)
-            )
-
-            IconButton(
-                onClick = onOpenAiSettings,
-                modifier = Modifier.align(Alignment.CenterEnd)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = "设置",
-                    tint = if (!aiConfig.isConfigured) palette.accent else palette.ink2,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = hairline)
-
-        // Chat Viewport + Floating Voice Waveform Overlay
+        // Full-bleed Chat Viewport with borderless floating gradient header (Dot / Muse feel)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -605,7 +571,12 @@ fun AiChatScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                        .padding(
+                            start = 24.dp,
+                            end = 24.dp,
+                            top = statusBarTopDp + 96.dp,
+                            bottom = 32.dp
+                        ),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -672,7 +643,12 @@ fun AiChatScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = statusBarTopDp + 96.dp,
+                        bottom = 16.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     itemsIndexed(timelineItems, key = { _, item -> item.key }) { _, item ->
@@ -739,6 +715,107 @@ fun AiChatScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Soft top vertical fade scrim — scrolled messages dissolve gently without any hard bar or divider
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(statusBarTopDp + 104.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to chatBg.copy(alpha = 0.96f),
+                            0.42f to chatBg.copy(alpha = 0.78f),
+                            0.78f to chatBg.copy(alpha = 0.24f),
+                            1.0f to Color.Transparent
+                        )
+                    )
+            )
+
+            // Floating Borderless Controls: Back circle (Left) — Enlarged Animated Jingjing + Pill (Center) — Settings circle (Right)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .align(Alignment.TopCenter)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = 6.dp)
+                        .size(40.dp)
+                        .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
+                        .clip(CircleShape)
+                        .background(floatBtnBg)
+                        .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = palette.ink,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showHistorySheet = true
+                        },
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    JingjingPetAvatar(
+                        state = petState,
+                        size = 64.dp,
+                        interactive = false
+                    )
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 52.dp)
+                            .shadow(if (palette.isDark) 0.dp else 4.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
+                            .clip(CircleShape)
+                            .background(floatBtnBg)
+                            .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
+                            .padding(horizontal = 11.dp, vertical = 2.5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "鲸鲸",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp)
+                        .size(40.dp)
+                        .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
+                        .clip(CircleShape)
+                        .background(floatBtnBg)
+                        .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
+                        .clickable(onClick = onOpenAiSettings),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "设置",
+                        tint = if (!aiConfig.isConfigured) palette.accent else palette.ink2,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
