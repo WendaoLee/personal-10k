@@ -709,7 +709,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveAiConfig(cfg: AiConfig) {
         creds.saveAiConfig(cfg)
         _aiConfig.value = creds.getAiConfig()
-        _banner.value = UiBanner("已保存鲸鲸 AI 配置")
+        _banner.value = UiBanner("已保存鲸鲸配置")
         if (cfg.isConfigured) {
             fetchAiBalance(cfg)
         } else {

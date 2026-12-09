@@ -366,7 +366,7 @@ fun SettingsScreen(
                         allowSleep = false
                     )
                     Text(
-                        text = "鲸鲸 AI",
+                        text = "鲸鲸",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.ink,
                         modifier = Modifier.weight(1f)

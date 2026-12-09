@@ -157,7 +157,7 @@ fun AiSettingsScreen(
                     )
                 }
                 Text(
-                    text = "鲸鲸 AI",
+                    text = "鲸鲸",
                     style = MaterialTheme.typography.titleLarge,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
