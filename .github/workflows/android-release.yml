@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -41,6 +43,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -116,16 +120,36 @@ jobs:
             ${{ steps.pkg.outputs.sha_path }}
           retention-days: 30
 
+      - name: Prepare Chinese Release Notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          TAG_BODY="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents)' | sed '/^[[:space:]]*$/N;/^\n$/D')"
+          if [[ -n "${TAG_BODY}" ]]; then
+            printf '%s\n' "${TAG_BODY}" > dist/RELEASE_NOTES.md
+          else
+            PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+            {
+              echo "个人财报 10-K ${TAG} 更新内容："
+              echo ""
+              if [[ -n "${PREV_TAG}" ]]; then
+                git log "${PREV_TAG}..${TAG}" --pretty=format:'- %s'
+              else
+                git log -n 10 --pretty=format:'- %s'
+              fi
+              echo ""
+            } > dist/RELEASE_NOTES.md
+          fi
+          cat dist/RELEASE_NOTES.md
+
       - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
-          body: |
-            Personal 10-K Android Client (`v${{ steps.prep.outputs.version_name }}`)
-            - Zero embedded server URLs, passwords, or credentials.
-            - Offline-first Room SQLite storage with idempotent `/api/sync`.
-            - First launch pairs via PC Web QR code or server master password (stored in Android Keystore).
+          name: "个人财报 10-K v${{ steps.prep.outputs.version_name }}"
+          generate_release_notes: false
+          body_path: dist/RELEASE_NOTES.md
           files: |
             ${{ steps.pkg.outputs.apk_path }}
             ${{ steps.pkg.outputs.sha_path }}
