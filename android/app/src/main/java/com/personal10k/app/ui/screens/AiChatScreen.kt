@@ -259,6 +259,7 @@ fun AiChatScreen(
     onDeleteWikiPage: (pageKey: String) -> Unit,
     onSyncMemoryNow: () -> Unit,
     onBuildExportText: suspend () -> String,
+    onSwitchToBig: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -584,7 +585,8 @@ fun AiChatScreen(
                         state = petState,
                         size = 116.dp,
                         interactive = true,
-                        onTap = if (!aiConfig.isConfigured) onOpenAiSettings else null
+                        onTap = if (!aiConfig.isConfigured) onOpenAiSettings else null,
+                        onLongClick = onSwitchToBig
                     )
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -766,6 +768,7 @@ fun AiChatScreen(
                     size = 68.dp,
                     interactive = true,
                     onTap = { showHistorySheet = true },
+                    onLongClick = onSwitchToBig,
                     modifier = Modifier.align(Alignment.Center)
                 )
 

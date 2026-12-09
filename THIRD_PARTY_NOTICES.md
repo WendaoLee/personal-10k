@@ -20,3 +20,9 @@
 - **Project**: Plus Jakarta Sans by Tokotype
 - **Source**: https://fonts.google.com/specimen/Plus+Jakarta+Sans
 - **License**: SIL Open Font License 1.1 (OFL-1.1)
+
+## Adult Jingjing Character Reference (`android/app/src/main/res/drawable-nodpi/avatar_big_jingjing.webp`)
+
+- **Reference Gallery**: `Iphsiibl/deepseek-whale-girl-gallery` (`02-mature-character-sheet.png` & `02-nvpu-whale-girl.png`)
+- **Source Repository**: https://github.com/Iphsiibl/deepseek-whale-girl-gallery
+- **Notes**: Newly illustrated mature maid-outfit avatar drawn referencing the community character design sheet.

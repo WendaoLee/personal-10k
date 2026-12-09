@@ -13,10 +13,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.ui.MainViewModel
 import com.personal10k.app.ui.components.JingjingPetAvatar
 import com.personal10k.app.ui.components.JingjingState
@@ -77,6 +80,7 @@ import com.personal10k.app.ui.pairing.PairingScreen
 import com.personal10k.app.ui.screens.AccountOrderScreen
 import com.personal10k.app.ui.screens.AiChatScreen
 import com.personal10k.app.ui.screens.AiSettingsScreen
+import com.personal10k.app.ui.screens.BigJingjingChatScreen
 import com.personal10k.app.ui.screens.BriefScreen
 import com.personal10k.app.ui.screens.LedgerScreen
 import com.personal10k.app.ui.screens.RecordScreen
@@ -130,6 +134,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingShareIntent(incoming: Intent?) {
         if (incoming == null) return
+        if (incoming.getBooleanExtra(HubNotificationHelper.EXTRA_OPEN_BIG_JINGJING, false)) {
+            incoming.removeExtra(HubNotificationHelper.EXTRA_OPEN_BIG_JINGJING)
+            vm.openBigJingjingFromNotification()
+            return
+        }
         val uris = mutableListOf<Uri>()
         when (incoming.action) {
             Intent.ACTION_SEND -> {
@@ -163,6 +172,7 @@ class MainActivity : ComponentActivity() {
 
 private data class NavTab(val label: String, @DrawableRes val iconRes: Int, val showDot: Boolean = false)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Personal10KAppRoot(vm: MainViewModel) {
     val credentials by vm.credentials.collectAsState()
@@ -240,6 +250,16 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val speakingMessageId by vm.speakingMessageId.collectAsState()
     val loadingTtsMessageId by vm.loadingTtsMessageId.collectAsState()
     val openAiRequested by vm.openAiRequested.collectAsState()
+    val activeChatPersona by vm.activeChatPersona.collectAsState()
+    val hubMessages by vm.hubMessages.collectAsState()
+    val hubStreamingText by vm.hubStreamingText.collectAsState()
+    val hubStatusNote by vm.hubStatusNote.collectAsState()
+    val isHubSending by vm.isHubSending.collectAsState()
+    val isHubLoading by vm.isHubLoading.collectAsState()
+    val hubHealth by vm.hubHealth.collectAsState()
+    val hubMemorySnapshot by vm.hubMemorySnapshot.collectAsState()
+    val hubUnreadCount by vm.hubUnreadCount.collectAsState()
+    val hubRealtimeBgEnabled by vm.hubRealtimeBgEnabled.collectAsState()
     val updateState by vm.updateState.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
@@ -306,76 +326,111 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     }
 
     if (showAiScreen) {
+        DisposableEffect(activeChatPersona) {
+            vm.setViewingBigJingjing(activeChatPersona == "big")
+            onDispose { vm.setViewingBigJingjing(false) }
+        }
         BackHandler {
             vm.onLeaveAiChat()
+            vm.setViewingBigJingjing(false)
             showAiScreen = false
         }
         Box(modifier = Modifier.fillMaxSize()) {
-            AiChatScreen(
-                aiConfig = aiConfig,
-                activeSessionId = activeAiSessionId,
-                sessions = aiSessions,
-                pastTimelineBlocks = aiPastTimelineBlocks,
-                scrollTarget = aiScrollTarget,
-                searchHits = aiSearchHits,
-                userMemory = userMemory,
-                memorySnapshots = userMemorySnapshots,
-                facts = aiFacts,
-                wikiPages = aiWikiPages,
-                distillingSessionId = distillingSessionId,
-                isSyncingMemory = isSyncingAiMemory,
-                messages = aiMessages,
-                pendingImages = aiPendingImages,
-                pendingDocs = aiPendingDocs,
-                isOcringDoc = isOcringDoc,
-                isSending = isAiSending,
-                celebrateNonce = aiCelebrateNonce,
-                useReasoner = aiUseReasoner,
-                webSearchEnabled = aiWebSearch,
-                isRecordingVoice = isRecordingVoice,
-                isTranscribingVoice = isTranscribingVoice,
-                speakingMessageId = speakingMessageId,
-                loadingTtsMessageId = loadingTtsMessageId,
-                accounts = accounts,
-                accountOrder = accountOrder,
-                masked = masked,
-                onToggleReasoner = vm::toggleAiReasoner,
-                onToggleWebSearch = vm::toggleAiWebSearch,
-                onOpenAiSettings = { showAiSettingsScreen = true },
-                onAttachUris = vm::attachAiImages,
-                onRemovePendingImage = vm::removeAiPendingImage,
-                onAttachDocument = vm::attachAiDocument,
-                onRemovePendingDoc = vm::removeAiPendingDoc,
-                onStartVoice = vm::startVoiceRecording,
-                onStopVoiceAndSend = vm::stopVoiceRecordingAndSend,
-                onCancelVoice = vm::cancelVoiceRecording,
-                onToggleSpeak = vm::toggleSpeakMessage,
-                onSend = vm::sendAiMessage,
-                onStopGeneration = vm::stopAiGeneration,
-                onUpdateDraft = vm::updateAiDraft,
-                onDismissDraft = vm::dismissAiDraft,
-                onCommitDraft = vm::commitAiDraft,
-                onCommitAllDrafts = vm::commitAllAiDrafts,
-                onNewChat = vm::startNewAiChat,
-                onJumpToMessage = vm::jumpToAiTarget,
-                onClearScrollTarget = vm::clearAiScrollTarget,
-                onDistillSession = vm::distillAiSession,
-                onDeleteSession = vm::deleteAiSession,
-                onSearchHistory = vm::searchAiHistory,
-                onAddManualMemory = vm::addManualMemory,
-                onRemoveManualMemory = vm::removeManualMemory,
-                onRollbackMemory = vm::rollbackUserMemory,
-                onAddManualFact = vm::addManualFact,
-                onDeleteFact = vm::deleteFact,
-                onSaveWikiPage = vm::saveWikiPage,
-                onDeleteWikiPage = vm::deleteWikiPage,
-                onSyncMemoryNow = { vm.syncAiMemoryNow(silent = false) },
-                onBuildExportText = vm::buildAiMemoryExportText,
-                onBack = {
-                    vm.onLeaveAiChat()
-                    showAiScreen = false
+            Crossfade(
+                targetState = activeChatPersona,
+                animationSpec = tween(180),
+                label = "personaSwitch"
+            ) { persona ->
+                if (persona == "big") {
+                    BigJingjingChatScreen(
+                        messages = hubMessages,
+                        streamingText = hubStreamingText,
+                        statusNote = hubStatusNote,
+                        isSending = isHubSending,
+                        isLoading = isHubLoading,
+                        health = hubHealth,
+                        memorySnapshot = hubMemorySnapshot,
+                        onSend = vm::sendBigJingjingMessage,
+                        onStop = vm::stopBigJingjingGeneration,
+                        onNewTopic = vm::startNewBigJingjingTopic,
+                        onRefresh = { vm.refreshBigJingjing(silent = false) },
+                        onLoadMemory = vm::loadBigJingjingMemory,
+                        onSendTestPush = vm::sendBigJingjingTestPush,
+                        onSwitchToLittle = { vm.switchChatPersona("little") },
+                        onBack = {
+                            vm.setViewingBigJingjing(false)
+                            showAiScreen = false
+                        }
+                    )
+                } else {
+                    AiChatScreen(
+                        aiConfig = aiConfig,
+                        activeSessionId = activeAiSessionId,
+                        sessions = aiSessions,
+                        pastTimelineBlocks = aiPastTimelineBlocks,
+                        scrollTarget = aiScrollTarget,
+                        searchHits = aiSearchHits,
+                        userMemory = userMemory,
+                        memorySnapshots = userMemorySnapshots,
+                        facts = aiFacts,
+                        wikiPages = aiWikiPages,
+                        distillingSessionId = distillingSessionId,
+                        isSyncingMemory = isSyncingAiMemory,
+                        messages = aiMessages,
+                        pendingImages = aiPendingImages,
+                        pendingDocs = aiPendingDocs,
+                        isOcringDoc = isOcringDoc,
+                        isSending = isAiSending,
+                        celebrateNonce = aiCelebrateNonce,
+                        useReasoner = aiUseReasoner,
+                        webSearchEnabled = aiWebSearch,
+                        isRecordingVoice = isRecordingVoice,
+                        isTranscribingVoice = isTranscribingVoice,
+                        speakingMessageId = speakingMessageId,
+                        loadingTtsMessageId = loadingTtsMessageId,
+                        accounts = accounts,
+                        accountOrder = accountOrder,
+                        masked = masked,
+                        onToggleReasoner = vm::toggleAiReasoner,
+                        onToggleWebSearch = vm::toggleAiWebSearch,
+                        onOpenAiSettings = { showAiSettingsScreen = true },
+                        onAttachUris = vm::attachAiImages,
+                        onRemovePendingImage = vm::removeAiPendingImage,
+                        onAttachDocument = vm::attachAiDocument,
+                        onRemovePendingDoc = vm::removeAiPendingDoc,
+                        onStartVoice = vm::startVoiceRecording,
+                        onStopVoiceAndSend = vm::stopVoiceRecordingAndSend,
+                        onCancelVoice = vm::cancelVoiceRecording,
+                        onToggleSpeak = vm::toggleSpeakMessage,
+                        onSend = vm::sendAiMessage,
+                        onStopGeneration = vm::stopAiGeneration,
+                        onUpdateDraft = vm::updateAiDraft,
+                        onDismissDraft = vm::dismissAiDraft,
+                        onCommitDraft = vm::commitAiDraft,
+                        onCommitAllDrafts = vm::commitAllAiDrafts,
+                        onNewChat = vm::startNewAiChat,
+                        onJumpToMessage = vm::jumpToAiTarget,
+                        onClearScrollTarget = vm::clearAiScrollTarget,
+                        onDistillSession = vm::distillAiSession,
+                        onDeleteSession = vm::deleteAiSession,
+                        onSearchHistory = vm::searchAiHistory,
+                        onAddManualMemory = vm::addManualMemory,
+                        onRemoveManualMemory = vm::removeManualMemory,
+                        onRollbackMemory = vm::rollbackUserMemory,
+                        onAddManualFact = vm::addManualFact,
+                        onDeleteFact = vm::deleteFact,
+                        onSaveWikiPage = vm::saveWikiPage,
+                        onDeleteWikiPage = vm::deleteWikiPage,
+                        onSyncMemoryNow = { vm.syncAiMemoryNow(silent = false) },
+                        onBuildExportText = vm::buildAiMemoryExportText,
+                        onSwitchToBig = { vm.switchChatPersona("big") },
+                        onBack = {
+                            vm.onLeaveAiChat()
+                            showAiScreen = false
+                        }
+                    )
                 }
-            )
+            }
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 64.dp)
@@ -461,18 +516,46 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showAiScreen = true
-                            },
+                            .combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showAiScreen = true
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    vm.toggleChatPersona()
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
-                        JingjingPetAvatar(
-                            state = JingjingState.IDLE,
-                            size = 36.dp,
-                            interactive = false
-                        )
+                        if (activeChatPersona == "big") {
+                            Image(
+                                painter = painterResource(id = R.drawable.avatar_big_jingjing),
+                                contentDescription = "大鲸鲸",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .border(1.2.dp, palette.accent.copy(alpha = 0.55f), CircleShape)
+                            )
+                        } else {
+                            JingjingPetAvatar(
+                                state = JingjingState.IDLE,
+                                size = 36.dp,
+                                interactive = false
+                            )
+                        }
+                        if (hubUnreadCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.negative)
+                                    .align(Alignment.TopEnd)
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -637,11 +720,13 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     accounts = accounts,
                     accountOrder = accountOrder,
                     aiConfig = aiConfig,
+                    hubRealtimeBgEnabled = hubRealtimeBgEnabled,
                     updateState = updateState,
                     onSyncNow = { vm.syncNow(silent = false) },
                     onSetTheme = vm::setThemeMode,
                     onTogglePlainTerm = vm::togglePlainTerm,
                     onToggleMask = vm::toggleMask,
+                    onToggleHubRealtimeBg = vm::setHubRealtimeBgEnabled,
                     onOpenAccountOrder = { showAccountOrderScreen = true },
                     onOpenAiSettings = { showAiSettingsScreen = true },
                     onCheckUpdates = vm::openUpdateSheet,

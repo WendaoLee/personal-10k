@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Solar Bold Duotone: Bell Bing -->
+    <path
+        android:fillAlpha="0.45"
+        android:fillColor="#FF000000"
+        android:pathData="M18.75,9.71V9.01C18.75,5.13 15.73,2 12,2C8.27,2 5.25,5.13 5.25,9.01V9.71C5.25,10.55 5.01,11.38 4.57,12.09L3.46,13.88C2.45,15.51 3.31,17.65 5.13,18.14C9.63,19.35 14.37,19.35 18.87,18.14C20.69,17.65 21.55,15.51 20.54,13.88L19.43,12.09C18.99,11.38 18.75,10.55 18.75,9.71Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M12,6.25C12.41,6.25 12.75,6.59 12.75,7V10C12.75,10.41 12.41,10.75 12,10.75C11.59,10.75 11.25,10.41 11.25,10V7C11.25,6.59 11.59,6.25 12,6.25Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M8.76,19.12C9.42,20.8 10.62,22 12,22C13.38,22 14.58,20.8 15.24,19.12C13.11,19.38 10.89,19.38 8.76,19.12Z" />
+</vector>

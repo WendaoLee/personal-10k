@@ -10,10 +10,15 @@ import com.personal10k.app.data.ai.AiChatMessage
 import com.personal10k.app.data.ai.AiDraftEntry
 import com.personal10k.app.data.ai.AiMemoryStore
 import com.personal10k.app.data.ai.AttachedDocument
+import com.personal10k.app.data.ai.BigJingjingClient
 import com.personal10k.app.data.ai.ConversationSearchHit
 import com.personal10k.app.data.ai.DeepSeekBalanceResult
 import com.personal10k.app.data.ai.DeepSeekClient
 import com.personal10k.app.data.ai.EncodedImage
+import com.personal10k.app.data.ai.HubHealthDto
+import com.personal10k.app.data.ai.HubMemorySnapshotDto
+import com.personal10k.app.data.ai.HubMessageDto
+import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.data.ai.ImageEncoder
 import com.personal10k.app.data.ai.TimelineSessionBlock
 import com.personal10k.app.data.ai.UserMemoryBundle
@@ -40,6 +45,9 @@ import com.personal10k.app.data.update.AppUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import okhttp3.Call
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -82,10 +90,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = LedgerRepository(db, api, creds)
     private val updater = AppUpdater()
     private val aiClient = DeepSeekClient()
+    private val hubClient = BigJingjingClient()
     private val aiMemory = AiMemoryStore(db.aiMemoryDao())
     private val voiceRecorder = WavVoiceRecorder()
     private val audioPlayer = WavAudioPlayer()
     private var activeAiJob: Job? = null
+    private var hubSseJob: Job? = null
+    private var hubSseCall: Call? = null
+    private var hubChatJob: Job? = null
+    private var hubChatCall: Call? = null
+    private var isViewingBigJingjing = false
     private var hasRestoredInitialAiSession = false
     private var userStartedNewAiChat = false
     private var activeAiSessionDate: String = LocalDate.now().toString()
@@ -207,6 +221,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _openAiRequested = MutableStateFlow(false)
     val openAiRequested: StateFlow<Boolean> = _openAiRequested.asStateFlow()
 
+    // Cloud Chief Steward 「大鲸鲸」 state (default persona stays 「鲸鲸」)
+    private val _activeChatPersona = MutableStateFlow(creds.getActiveChatPersona())
+    val activeChatPersona: StateFlow<String> = _activeChatPersona.asStateFlow()
+
+    private val _hubMessages = MutableStateFlow<List<HubMessageDto>>(emptyList())
+    val hubMessages: StateFlow<List<HubMessageDto>> = _hubMessages.asStateFlow()
+
+    private val _hubStreamingText = MutableStateFlow("")
+    val hubStreamingText: StateFlow<String> = _hubStreamingText.asStateFlow()
+
+    private val _hubStatusNote = MutableStateFlow<String?>(null)
+    val hubStatusNote: StateFlow<String?> = _hubStatusNote.asStateFlow()
+
+    private val _isHubSending = MutableStateFlow(false)
+    val isHubSending: StateFlow<Boolean> = _isHubSending.asStateFlow()
+
+    private val _isHubLoading = MutableStateFlow(false)
+    val isHubLoading: StateFlow<Boolean> = _isHubLoading.asStateFlow()
+
+    private val _hubHealth = MutableStateFlow<HubHealthDto?>(null)
+    val hubHealth: StateFlow<HubHealthDto?> = _hubHealth.asStateFlow()
+
+    private val _hubMemorySnapshot = MutableStateFlow<HubMemorySnapshotDto?>(null)
+    val hubMemorySnapshot: StateFlow<HubMemorySnapshotDto?> = _hubMemorySnapshot.asStateFlow()
+
+    private val _hubUnreadCount = MutableStateFlow(0)
+    val hubUnreadCount: StateFlow<Int> = _hubUnreadCount.asStateFlow()
+
+    private val _hubRealtimeBgEnabled = MutableStateFlow(creds.isHubRealtimeBgEnabled())
+    val hubRealtimeBgEnabled: StateFlow<Boolean> = _hubRealtimeBgEnabled.asStateFlow()
+
     private val _lastSyncTime = MutableStateFlow(creds.getLastSyncTime())
     val lastSyncTime: StateFlow<String?> = _lastSyncTime.asStateFlow()
 
@@ -245,6 +290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_credentials.value != null) {
             syncNow(silent = true)
             syncAiMemoryNow(silent = true)
+            startBigJingjingSubsystem()
         }
         maybeCheckUpdatesSilently()
     }
@@ -580,6 +626,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _credentials.value = creds.getCredentials()
                 _lastSyncTime.value = out.serverTime.ifBlank { creds.getLastSyncTime() }
                 _authExpired.value = false
+                startBigJingjingSubsystem()
                 _banner.value = UiBanner("绑定成功，已完成首次同步")
             } catch (e: Exception) {
                 _pairingError.value = e.message ?: "绑定失败，请检查地址与密码"
@@ -599,6 +646,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _credentials.value = creds.getCredentials()
                 _lastSyncTime.value = out.serverTime.ifBlank { creds.getLastSyncTime() }
                 _authExpired.value = false
+                startBigJingjingSubsystem()
                 _banner.value = UiBanner("扫码绑定成功，已同步最新账本")
             } catch (e: Exception) {
                 _pairingError.value = e.message ?: "扫码配对失败"
@@ -684,10 +732,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unbindDevice() {
         viewModelScope.launch {
+            runCatching { hubSseCall?.cancel() }
+            hubSseJob?.cancel()
+            HubNotificationHelper.stopKeepAliveService(getApplication())
             repo.unbindDevice()
             _credentials.value = null
             _authExpired.value = false
             _lastSyncTime.value = null
+            _hubMessages.value = emptyList()
+            _hubUnreadCount.value = 0
             _banner.value = UiBanner("已清除本机凭证")
         }
     }
@@ -1543,5 +1596,267 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncNow(silent = true)
             }
         }
+    }
+
+    // ==================== Cloud Chief Steward 「大鲸鲸」 ====================
+
+    private fun startBigJingjingSubsystem() {
+        HubNotificationHelper.ensureChannels(getApplication())
+        HubNotificationHelper.schedulePeriodicSync(getApplication())
+        if (_hubRealtimeBgEnabled.value) {
+            HubNotificationHelper.startKeepAliveService(getApplication())
+        }
+        refreshBigJingjing(silent = true)
+        startHubSseCollector()
+    }
+
+    fun openBigJingjingFromNotification() {
+        switchChatPersona("big", showToast = false)
+        _openAiRequested.value = true
+    }
+
+    fun switchChatPersona(target: String, showToast: Boolean = true) {
+        val clean = if (target == "big") "big" else "little"
+        _activeChatPersona.value = clean
+        creds.setActiveChatPersona(clean)
+        if (clean == "big") {
+            _hubUnreadCount.value = 0
+            refreshBigJingjing(silent = true)
+            if (hubSseJob?.isActive != true) startHubSseCollector()
+            if (showToast) _banner.value = UiBanner("已切换为大鲸鲸（云端总管家）")
+        } else {
+            if (showToast) _banner.value = UiBanner("已切换回鲸鲸")
+        }
+    }
+
+    fun toggleChatPersona() {
+        val next = if (_activeChatPersona.value == "big") "little" else "big"
+        switchChatPersona(next, showToast = true)
+    }
+
+    fun setViewingBigJingjing(viewing: Boolean) {
+        isViewingBigJingjing = viewing
+        if (viewing) {
+            _hubUnreadCount.value = 0
+            val maxId = _hubMessages.value.maxOfOrNull { it.id } ?: 0L
+            if (maxId > creds.getHubLastNotifiedId()) {
+                creds.setHubLastNotifiedId(maxId)
+            }
+            if (_hubMessages.value.isEmpty()) {
+                refreshBigJingjing(silent = true)
+            }
+        }
+    }
+
+    fun setHubRealtimeBgEnabled(enabled: Boolean) {
+        _hubRealtimeBgEnabled.value = enabled
+        creds.setHubRealtimeBgEnabled(enabled)
+        if (enabled) {
+            HubNotificationHelper.ensureChannels(getApplication())
+            HubNotificationHelper.startKeepAliveService(getApplication())
+            _banner.value = UiBanner("已开启大鲸鲸后台实时推送")
+        } else {
+            HubNotificationHelper.stopKeepAliveService(getApplication())
+            _banner.value = UiBanner("已关闭后台实时推送（仍保留定时检查）")
+        }
+    }
+
+    fun refreshBigJingjing(silent: Boolean = false) {
+        val paired = _credentials.value ?: return
+        viewModelScope.launch {
+            if (!silent) _isHubLoading.value = true
+            try {
+                val health = runCatching { hubClient.fetchHealth(paired.serverUrl) }.getOrNull()
+                if (health != null) _hubHealth.value = health
+                val (latestId, msgs) = hubClient.fetchMessages(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    sinceId = 0L,
+                    limit = 100
+                )
+                _hubMessages.value = msgs
+                val lastNotified = creds.getHubLastNotifiedId()
+                if (lastNotified == 0L && latestId > 0L) {
+                    creds.setHubLastNotifiedId(latestId)
+                } else if (isViewingBigJingjing && latestId > lastNotified) {
+                    creds.setHubLastNotifiedId(latestId)
+                    _hubUnreadCount.value = 0
+                }
+            } catch (e: Exception) {
+                if (!silent) _banner.value = UiBanner("连接云端大鲸鲸失败：${e.message}", isError = true)
+            } finally {
+                _isHubLoading.value = false
+            }
+        }
+    }
+
+    fun loadBigJingjingMemory() {
+        val paired = _credentials.value ?: return
+        viewModelScope.launch {
+            runCatching {
+                _hubHealth.value = hubClient.fetchHealth(paired.serverUrl)
+            }
+            runCatching {
+                _hubMemorySnapshot.value = hubClient.fetchMemorySummary(paired.serverUrl, paired.deviceToken)
+            }
+        }
+    }
+
+    private fun startHubSseCollector() {
+        hubSseJob?.cancel()
+        runCatching { hubSseCall?.cancel() }
+        hubSseJob = viewModelScope.launch(Dispatchers.IO) {
+            var backoffMs = 2_000L
+            while (isActive) {
+                val paired = _credentials.value
+                if (paired == null) {
+                    delay(5_000L)
+                    continue
+                }
+                val sinceId = maxOf(
+                    _hubMessages.value.maxOfOrNull { it.id } ?: 0L,
+                    creds.getHubLastNotifiedId()
+                )
+                try {
+                    hubClient.listenEvents(
+                        serverUrl = paired.serverUrl,
+                        deviceToken = paired.deviceToken,
+                        sinceId = sinceId,
+                        onConnected = { backoffMs = 2_000L },
+                        onMessage = { msg ->
+                            mergeHubMessage(msg)
+                            val shouldAlert = (msg.kind == "proactive" || msg.kind == "context_ingest") && msg.role != "user"
+                            if (isViewingBigJingjing) {
+                                if (msg.id > creds.getHubLastNotifiedId()) creds.setHubLastNotifiedId(msg.id)
+                            } else if (shouldAlert) {
+                                _hubUnreadCount.value += 1
+                                HubNotificationHelper.notifyMessageIfNew(getApplication(), msg, creds)
+                            }
+                        },
+                        onCallCreated = { hubSseCall = it }
+                    )
+                } catch (_: Exception) {
+                    // auto-reconnect silently
+                }
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+            }
+        }
+    }
+
+    private fun mergeHubMessage(msg: HubMessageDto) {
+        if (msg.id <= 0L) return
+        val cur = _hubMessages.value
+        if (cur.any { it.id == msg.id }) {
+            _hubMessages.value = cur.map { if (it.id == msg.id) msg else it }
+        } else {
+            _hubMessages.value = (cur + msg).sortedBy { it.id }
+        }
+    }
+
+    fun sendBigJingjingMessage(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || _isHubSending.value) return
+        val paired = _credentials.value ?: return
+        _isHubSending.value = true
+        _hubStreamingText.value = ""
+        _hubStatusNote.value = "大鲸鲸正在思考…"
+
+        hubChatJob?.cancel()
+        hubChatJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                hubChatCall = hubClient.streamChat(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    text = text,
+                    onUserSaved = { userMsg ->
+                        mergeHubMessage(userMsg)
+                    },
+                    onDelta = { acc ->
+                        _hubStreamingText.value = acc
+                        _hubStatusNote.value = "大鲸鲸正在回复…"
+                    },
+                    onTool = { toolName ->
+                        _hubStatusNote.value = "正在调用 $toolName…"
+                    },
+                    onDone = { savedMsg, err ->
+                        if (savedMsg != null) {
+                            mergeHubMessage(savedMsg)
+                            if (savedMsg.id > creds.getHubLastNotifiedId()) {
+                                creds.setHubLastNotifiedId(savedMsg.id)
+                            }
+                        }
+                        if (!err.isNullOrBlank()) {
+                            _banner.value = UiBanner(err, isError = true)
+                        }
+                        _hubStreamingText.value = ""
+                        _hubStatusNote.value = null
+                        _isHubSending.value = false
+                    },
+                    onError = { errMsg ->
+                        _banner.value = UiBanner("大鲸鲸回复失败：$errMsg", isError = true)
+                        _hubStreamingText.value = ""
+                        _hubStatusNote.value = null
+                        _isHubSending.value = false
+                    }
+                )
+            } catch (e: Exception) {
+                if (e !is CancellationException) {
+                    _banner.value = UiBanner("大鲸鲸连接失败：${e.message}", isError = true)
+                }
+                _hubStreamingText.value = ""
+                _hubStatusNote.value = null
+                _isHubSending.value = false
+            }
+        }
+    }
+
+    fun stopBigJingjingGeneration() {
+        runCatching { hubChatCall?.cancel() }
+        hubChatJob?.cancel()
+        _hubStreamingText.value = ""
+        _hubStatusNote.value = null
+        _isHubSending.value = false
+    }
+
+    fun startNewBigJingjingTopic() {
+        val paired = _credentials.value ?: return
+        viewModelScope.launch {
+            _isHubLoading.value = true
+            try {
+                hubClient.startNewTopic(paired.serverUrl, paired.deviceToken)
+                _banner.value = UiBanner("已为大鲸鲸开启新话题上下文")
+            } catch (e: Exception) {
+                _banner.value = UiBanner("开启新话题失败：${e.message}", isError = true)
+            } finally {
+                _isHubLoading.value = false
+            }
+        }
+    }
+
+    fun sendBigJingjingTestPush() {
+        val paired = _credentials.value ?: return
+        viewModelScope.launch {
+            try {
+                val msg = hubClient.sendTestProactive(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    title = "云端通道验证",
+                    text = "大鲸鲸主动推送通道正常，跨端同步与定时提醒均已就绪。"
+                )
+                if (msg != null) mergeHubMessage(msg)
+                _banner.value = UiBanner("已触发一条云端测试推送")
+            } catch (e: Exception) {
+                _banner.value = UiBanner("测试推送失败：${e.message}", isError = true)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        runCatching { hubSseCall?.cancel() }
+        runCatching { hubChatCall?.cancel() }
+        hubSseJob?.cancel()
+        hubChatJob?.cancel()
+        super.onCleared()
     }
 }

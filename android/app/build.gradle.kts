@@ -24,7 +24,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("APP_VERSION_CODE")?.toIntOrNull()) ?: 1
-        versionName = System.getenv("APP_VERSION_NAME")?.ifBlank { null } ?: "0.13.1"
+        versionName = System.getenv("APP_VERSION_NAME")?.ifBlank { null } ?: "0.14.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -111,6 +111,9 @@ dependencies {
 
     // Hardware-backed Android Keystore credential storage
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+
+    // Background periodic hub polling (zero GMS/FCM dependency)
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Pure CameraX + ZXing QR Scanner (zero Google Play Services required)
     val cameraXVersion = "1.4.0"

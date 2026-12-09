@@ -1,7 +1,10 @@
 package com.personal10k.app.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.personal10k.app.data.ai.HubNotificationHelper
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -87,11 +90,13 @@ fun SettingsScreen(
     accounts: List<AccountCacheEntity>,
     accountOrder: List<String>,
     aiConfig: AiConfig,
+    hubRealtimeBgEnabled: Boolean,
     updateState: UpdateUiState,
     onSyncNow: () -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
     onTogglePlainTerm: () -> Unit,
     onToggleMask: () -> Unit,
+    onToggleHubRealtimeBg: (Boolean) -> Unit,
     onOpenAccountOrder: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -117,6 +122,16 @@ fun SettingsScreen(
             base.sortedWith(compareBy<AccountCacheEntity> { rank[it.account] ?: Int.MAX_VALUE })
         }
         sorted.firstOrNull()?.name?.substringBefore("（")?.substringBefore("(")?.trim()
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onToggleHubRealtimeBg(true)
+        } else {
+            onShowMessage("需要通知权限才能在后台接收大鲸鲸消息")
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -378,6 +393,22 @@ fun SettingsScreen(
                     )
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.ink3, modifier = Modifier.size(20.dp))
                 }
+                HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
+                SettingsSwitchRow(
+                    iconRes = R.drawable.ic_solar_set_bell,
+                    iconTint = palette.accent,
+                    title = "大鲸鲸后台推送",
+                    checked = hubRealtimeBgEnabled,
+                    onCheckedChange = { enable ->
+                        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !HubNotificationHelper.hasNotificationPermission(context)
+                        ) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            onToggleHubRealtimeBg(enable)
+                        }
+                    }
+                )
                 HorizontalDivider(modifier = Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = palette.border)
                 SettingsActionRow(
                     iconRes = R.drawable.ic_solar_set_order,

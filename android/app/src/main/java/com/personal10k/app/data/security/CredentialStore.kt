@@ -197,7 +197,30 @@ class CredentialStore(context: Context) {
         uiPrefs.edit().putLong(KEY_AI_MEMORY_SYNC_SINCE, ms).apply()
     }
 
+    fun getHubLastNotifiedId(): Long = uiPrefs.getLong(KEY_HUB_LAST_NOTIFIED_ID, 0L)
+
+    fun setHubLastNotifiedId(id: Long) {
+        uiPrefs.edit().putLong(KEY_HUB_LAST_NOTIFIED_ID, id).apply()
+    }
+
+    fun isHubRealtimeBgEnabled(): Boolean = uiPrefs.getBoolean(KEY_HUB_REALTIME_BG, false)
+
+    fun setHubRealtimeBgEnabled(enabled: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_HUB_REALTIME_BG, enabled).apply()
+    }
+
+    fun getActiveChatPersona(): String =
+        uiPrefs.getString(KEY_ACTIVE_PERSONA, "little").orEmpty().ifBlank { "little" }
+
+    fun setActiveChatPersona(persona: String) {
+        val clean = if (persona == "big") "big" else "little"
+        uiPrefs.edit().putString(KEY_ACTIVE_PERSONA, clean).apply()
+    }
+
     companion object {
+        private const val KEY_HUB_LAST_NOTIFIED_ID = "hub_last_notified_id"
+        private const val KEY_HUB_REALTIME_BG = "hub_realtime_bg"
+        private const val KEY_ACTIVE_PERSONA = "active_chat_persona"
         private const val SECURE_FILE = "p10k_secure_creds"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_DEVICE_TOKEN = "device_token"

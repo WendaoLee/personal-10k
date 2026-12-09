@@ -1,0 +1,377 @@
+package com.personal10k.app.data.ai
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+@Serializable
+data class HubMessageDto(
+    val id: Long = 0L,
+    val role: String = "assistant",
+    val kind: String = "chat",
+    val sourceLabel: String = "",
+    val title: String = "",
+    val text: String = "",
+    val toolsUsed: List<String> = emptyList(),
+    val agyConversationId: String = "",
+    val createdAt: Long = 0L,
+    val readAt: Long? = null
+)
+
+data class HubHealthDto(
+    val ok: Boolean = false,
+    val agentName: String = "大鲸鲸",
+    val version: String = "",
+    val agyInstalled: Boolean = false,
+    val hasActiveConversation: Boolean = false,
+    val messageCount: Int = 0,
+    val contextReportCount: Int = 0
+)
+
+data class HubWikiBriefDto(
+    val pageKey: String,
+    val title: String,
+    val summary: String,
+    val updatedAt: Long
+)
+
+data class HubMemorySnapshotDto(
+    val sections: Map<String, List<String>> = emptyMap(),
+    val wikiPages: List<HubWikiBriefDto> = emptyList(),
+    val recentContextCount: Int = 0
+)
+
+class BigJingjingClient {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    private val apiClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val sseClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private fun hubBase(serverUrl: String): String = serverUrl.trimEnd('/') + "/hub"
+
+    suspend fun fetchHealth(serverUrl: String): HubHealthDto = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/health")
+            .get()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            HubHealthDto(
+                ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true,
+                agentName = obj["agentName"]?.jsonPrimitive?.contentOrNull ?: "大鲸鲸",
+                version = obj["version"]?.jsonPrimitive?.contentOrNull ?: "",
+                agyInstalled = obj["agyInstalled"]?.jsonPrimitive?.booleanOrNull == true,
+                hasActiveConversation = obj["hasActiveConversation"]?.jsonPrimitive?.booleanOrNull == true,
+                messageCount = obj["messageCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                contextReportCount = obj["contextReportCount"]?.jsonPrimitive?.intOrNull ?: 0
+            )
+        }
+    }
+
+    suspend fun fetchMessages(
+        serverUrl: String,
+        deviceToken: String,
+        sinceId: Long = 0L,
+        limit: Int = 80
+    ): Pair<Long, List<HubMessageDto>> = withContext(Dispatchers.IO) {
+        val url = "${hubBase(serverUrl)}/api/messages?sinceId=$sinceId&limit=$limit"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .get()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw IllegalStateException("设备授权已失效，请重新配对")
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val latestId = obj["latestId"]?.jsonPrimitive?.longOrNull ?: 0L
+            val arr = obj["messages"]?.jsonArray?.mapNotNull { el ->
+                runCatching { parseMessageDto(el.jsonObject) }.getOrNull()
+            }.orEmpty()
+            latestId to arr
+        }
+    }
+
+    suspend fun fetchMemorySummary(
+        serverUrl: String,
+        deviceToken: String
+    ): HubMemorySnapshotDto = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/memory")
+            .header("Authorization", "Bearer $deviceToken")
+            .get()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val coreObj = obj["coreMemory"]?.jsonObject
+            val sections = linkedMapOf<String, List<String>>()
+            coreObj?.forEach { (k, v) ->
+                val list = runCatching {
+                    v.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }.filter { it.isNotEmpty() }
+                }.getOrDefault(emptyList())
+                if (list.isNotEmpty()) sections[k] = list
+            }
+            val wikis = obj["wikiPages"]?.jsonArray?.mapNotNull { el ->
+                val o = el.jsonObject
+                HubWikiBriefDto(
+                    pageKey = o["page_key"]?.jsonPrimitive?.contentOrNull ?: o["pageKey"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                    summary = o["summary"]?.jsonPrimitive?.contentOrNull ?: "",
+                    updatedAt = o["updated_at"]?.jsonPrimitive?.longOrNull ?: 0L
+                )
+            }.orEmpty()
+            val ctxCount = obj["recentContexts"]?.jsonArray?.size ?: 0
+            HubMemorySnapshotDto(sections = sections, wikiPages = wikis, recentContextCount = ctxCount)
+        }
+    }
+
+    suspend fun startNewTopic(serverUrl: String, deviceToken: String) = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/chat/new")
+            .header("Authorization", "Bearer $deviceToken")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+        }
+    }
+
+    suspend fun sendTestProactive(
+        serverUrl: String,
+        deviceToken: String,
+        title: String,
+        text: String
+    ): HubMessageDto? = withContext(Dispatchers.IO) {
+        val bodyJson = buildString {
+            append("{\"title\":")
+            append(quoteJson(title))
+            append(",\"text\":")
+            append(quoteJson(text))
+            append(",\"sourceLabel\":\"云端测试推送\"}")
+        }
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/proactive/push")
+            .header("Authorization", "Bearer $deviceToken")
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["message"]?.jsonObject?.let { parseMessageDto(it) }
+        }
+    }
+
+    /**
+     * Streams live chat turn with cloud Big Jingjing (unmodified official agy CLI on server).
+     * Returns an OkHttp Call that caller may cancel at any time.
+     */
+    fun streamChat(
+        serverUrl: String,
+        deviceToken: String,
+        text: String,
+        onUserSaved: (HubMessageDto) -> Unit,
+        onDelta: (String) -> Unit,
+        onTool: (String) -> Unit,
+        onDone: (HubMessageDto?, String?) -> Unit,
+        onError: (String) -> Unit
+    ): Call {
+        val payload = "{\"text\":${quoteJson(text)}}"
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/chat")
+            .header("Authorization", "Bearer $deviceToken")
+            .header("Accept", "text/event-stream")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        val call = sseClient.newCall(req)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errBody = resp.body?.string().orEmpty()
+                    val msg = runCatching {
+                        json.parseToJsonElement(errBody).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull() ?: "HTTP ${resp.code}"
+                    onError(msg)
+                    return call
+                }
+                val stream = resp.body?.byteStream() ?: run {
+                    onError("云端响应为空")
+                    return call
+                }
+                var finished = false
+                readSseStream(stream) { eventName, data ->
+                    val el = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
+                    when (eventName) {
+                        "user_saved" -> {
+                            el["message"]?.jsonObject?.let { onUserSaved(parseMessageDto(it)) }
+                        }
+                        "delta" -> {
+                            val acc = el["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (acc.isNotEmpty()) onDelta(acc)
+                        }
+                        "tool" -> {
+                            val toolName = el["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (toolName.isNotEmpty()) onTool(toolName)
+                        }
+                        "done" -> {
+                            finished = true
+                            val msg = el["message"]?.jsonObject?.let { parseMessageDto(it) }
+                            val err = el["error"]?.jsonPrimitive?.contentOrNull
+                            onDone(msg, err)
+                        }
+                        "error" -> {
+                            finished = true
+                            onError(el["message"]?.jsonPrimitive?.contentOrNull ?: "云端执行失败")
+                        }
+                    }
+                }
+                if (!finished && !call.isCanceled()) {
+                    onDone(null, null)
+                }
+            }
+        } catch (e: Exception) {
+            if (!call.isCanceled()) {
+                onError(e.message ?: "连接云端大鲸鲸失败")
+            }
+        }
+        return call
+    }
+
+    /**
+     * Blocking SSE listener for /hub/api/events (call inside Dispatchers.IO loop).
+     */
+    fun listenEvents(
+        serverUrl: String,
+        deviceToken: String,
+        sinceId: Long,
+        onConnected: () -> Unit = {},
+        onMessage: (HubMessageDto) -> Unit,
+        onCallCreated: (Call) -> Unit = {}
+    ) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/events?sinceId=$sinceId")
+            .header("Authorization", "Bearer $deviceToken")
+            .header("Accept", "text/event-stream")
+            .get()
+            .build()
+        val call = sseClient.newCall(req)
+        onCallCreated(call)
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("SSE HTTP ${resp.code}")
+            }
+            val stream = resp.body?.byteStream() ?: return
+            onConnected()
+            readSseStream(stream) { eventName, data ->
+                if (eventName == "message") {
+                    val dto = runCatching {
+                        parseMessageDto(json.parseToJsonElement(data).jsonObject)
+                    }.getOrNull()
+                    if (dto != null) onMessage(dto)
+                }
+            }
+        }
+    }
+
+    private fun readSseStream(
+        input: java.io.InputStream,
+        onEvent: (eventName: String, data: String) -> Unit
+    ) {
+        BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+            var currentEvent = "message"
+            val dataLines = mutableListOf<String>()
+            while (true) {
+                val line = reader.readLine() ?: break
+                when {
+                    line.isEmpty() -> {
+                        if (dataLines.isNotEmpty()) {
+                            onEvent(currentEvent, dataLines.joinToString("\n"))
+                            dataLines.clear()
+                        }
+                        currentEvent = "message"
+                    }
+                    line.startsWith("event:") -> {
+                        currentEvent = line.substring(6).trim().ifEmpty { "message" }
+                    }
+                    line.startsWith("data:") -> {
+                        dataLines.add(line.substring(5).trimStart())
+                    }
+                }
+            }
+            if (dataLines.isNotEmpty()) {
+                onEvent(currentEvent, dataLines.joinToString("\n"))
+            }
+        }
+    }
+
+    private fun parseMessageDto(obj: JsonObject): HubMessageDto {
+        val tools = obj["toolsUsed"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        return HubMessageDto(
+            id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L,
+            role = obj["role"]?.jsonPrimitive?.contentOrNull ?: "assistant",
+            kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "chat",
+            sourceLabel = obj["sourceLabel"]?.jsonPrimitive?.contentOrNull ?: "",
+            title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "",
+            text = obj["text"]?.jsonPrimitive?.contentOrNull ?: "",
+            toolsUsed = tools,
+            agyConversationId = obj["agyConversationId"]?.jsonPrimitive?.contentOrNull ?: "",
+            createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+            readAt = obj["readAt"]?.jsonPrimitive?.longOrNull
+        )
+    }
+
+    private fun quoteJson(s: String): String {
+        val sb = StringBuilder(s.length + 2)
+        sb.append('"')
+        for (ch in s) {
+            when (ch) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch < ' ') sb.append(String.format("\\u%04x", ch.code)) else sb.append(ch)
+            }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+}

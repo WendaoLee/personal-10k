@@ -4,7 +4,8 @@ import android.content.res.Resources
 import android.graphics.BitmapFactory
 import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,6 +67,7 @@ private object JingjingSheetCache {
  * Animated maid-outfit Jingjing companion powered by 6x4 transparent WebP sprite sheets
  * derived from PC2005-cloud/dsh-pet (MIT License).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun JingjingPetAvatar(
     state: JingjingState,
@@ -74,6 +76,7 @@ fun JingjingPetAvatar(
     allowSleep: Boolean = true,
     contentDescription: String = "鲸鲸",
     onTap: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -197,17 +200,24 @@ fun JingjingPetAvatar(
             .semantics { this.contentDescription = contentDescription }
             .then(
                 if (interactive) {
-                    Modifier.clickable(
+                    Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        role = Role.Button
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (state == JingjingState.IDLE && !isWaving) {
-                            pokeNonce += 1
+                        role = Role.Button,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (state == JingjingState.IDLE && !isWaving) {
+                                pokeNonce += 1
+                            }
+                            onTap?.invoke()
+                        },
+                        onLongClick = onLongClick?.let { cb ->
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                cb()
+                            }
                         }
-                        onTap?.invoke()
-                    }
+                    )
                 } else Modifier
             ),
         contentAlignment = Alignment.Center
