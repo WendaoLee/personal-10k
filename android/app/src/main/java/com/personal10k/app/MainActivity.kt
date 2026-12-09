@@ -439,7 +439,6 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(palette.accentSoft)
                             .border(0.75.dp, palette.border, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -448,10 +447,10 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.jingjing_idle_awake),
+                            painter = painterResource(id = R.drawable.avatar_jingjing),
                             contentDescription = "鲸鲸",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize().padding(2.dp)
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                     Box(

@@ -1296,14 +1296,13 @@ private fun AssistantBodySection(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Image(
-                painter = painterResource(id = R.drawable.jingjing_idle_awake),
+                painter = painterResource(id = R.drawable.avatar_jingjing),
                 contentDescription = "鲸鲸",
-                contentScale = ContentScale.Fit,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
-                    .background(palette.accentSoft)
-                    .padding(2.dp)
+                    .border(0.5.dp, hairline, CircleShape)
             )
             Text(
                 text = "鲸鲸",

@@ -112,8 +112,16 @@ fun JingjingPetAvatar(
                         delay(280L)
                     }
                     isAsleep = false
-                    frameRes = R.drawable.jingjing_idle_wave
-                    delay(950L)
+                    val waveFrames = intArrayOf(
+                        R.drawable.jingjing_idle_wave_0,
+                        R.drawable.jingjing_idle_wave_1,
+                        R.drawable.jingjing_idle_wave_0,
+                        R.drawable.jingjing_idle_wave_1
+                    )
+                    for (wf in waveFrames) {
+                        frameRes = wf
+                        delay(240L)
+                    }
                 }
                 isAsleep = false
                 frameRes = R.drawable.jingjing_idle_awake
