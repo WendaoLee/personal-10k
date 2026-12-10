@@ -499,7 +499,7 @@ fun BigJingjingChatScreen(
             }
 
             // Reuse exact Little Jingjing floating voice waveform HUD
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isRecordingVoice || isTranscribingVoice,
                 enter = fadeIn(tween(140)),
                 exit = fadeOut(tween(140)),
