@@ -2119,8 +2119,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _hubStreamingText.value = acc
                         _hubStatusNote.value = "大鲸鲸正在回复…"
                     },
-                    onTool = { toolName ->
-                        _hubStatusNote.value = "正在调用 $toolName…"
+                    onTool = { note ->
+                        _hubStatusNote.value = if (note.startsWith("正在") || note.startsWith("大鲸鲸")) note else "正在处理 $note…"
                     },
                     onDone = { savedMsg, err ->
                         if (savedMsg != null) {

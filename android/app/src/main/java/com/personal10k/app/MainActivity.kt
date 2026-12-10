@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.ui.MainViewModel
+import com.personal10k.app.ui.components.BigJingjingPetAvatar
 import com.personal10k.app.ui.components.JingjingPetAvatar
 import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.pairing.PairingScreen
@@ -653,14 +654,10 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         contentAlignment = Alignment.Center
                     ) {
                         if (activeChatPersona == "big") {
-                            Image(
-                                painter = painterResource(id = R.drawable.avatar_big_jingjing),
-                                contentDescription = "大鲸鲸",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .border(1.2.dp, palette.accent.copy(alpha = 0.55f), CircleShape)
+                            BigJingjingPetAvatar(
+                                state = JingjingState.IDLE,
+                                size = 38.dp,
+                                interactive = false
                             )
                         } else {
                             JingjingPetAvatar(

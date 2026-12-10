@@ -56,6 +56,8 @@ import com.personal10k.app.R
 import com.personal10k.app.data.ai.HubHealthDto
 import com.personal10k.app.data.ai.HubMemorySnapshotDto
 import com.personal10k.app.data.ai.HubWikiBriefDto
+import com.personal10k.app.ui.components.BigJingjingPetAvatar
+import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.AppleSectionHeader
@@ -219,11 +221,10 @@ fun BigJingjingHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.avatar_big_jingjing),
-                        contentDescription = "大鲸鲸",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(56.dp).clip(CircleShape)
+                    BigJingjingPetAvatar(
+                        state = if (health != null && !health.ok) JingjingState.BLOCKED else JingjingState.IDLE,
+                        size = 64.dp,
+                        interactive = true
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("大鲸鲸", style = MaterialTheme.typography.titleMedium, color = palette.ink)

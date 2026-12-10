@@ -620,9 +620,15 @@ class BigJingjingClient {
                             val acc = el["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                             if (acc.isNotEmpty()) onDelta(acc)
                         }
+                        "status" -> {
+                            val note = el["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (note.isNotEmpty()) onTool(note)
+                        }
                         "tool" -> {
+                            val note = el["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
                             val toolName = el["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (toolName.isNotEmpty()) onTool(toolName)
+                            val label = note.ifBlank { if (toolName.isNotEmpty()) "正在处理 $toolName…" else "" }
+                            if (label.isNotEmpty()) onTool(label)
                         }
                         "done" -> {
                             finished = true

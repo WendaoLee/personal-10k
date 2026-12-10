@@ -104,6 +104,8 @@ import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
+import com.personal10k.app.ui.components.BigJingjingPetAvatar
+import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import kotlinx.coroutines.delay
@@ -299,6 +301,18 @@ fun BigJingjingChatScreen(
         }
     }
 
+    val bigJingjingState = when {
+        isOcringDoc || isTranscribingVoice -> JingjingState.WORKING
+        isSending && !statusNote.isNullOrBlank() && (
+            statusNote.contains("查") || statusNote.contains("翻") || statusNote.contains("记") ||
+                statusNote.contains("看") || statusNote.contains("联系") || statusNote.contains("找") ||
+                statusNote.contains("处理") || statusNote.contains("调用")
+            ) -> JingjingState.WORKING
+        isSending -> JingjingState.THINKING
+        isRecordingVoice -> JingjingState.NEED_INPUT
+        else -> JingjingState.IDLE
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -323,23 +337,12 @@ fun BigJingjingChatScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.avatar_big_jingjing),
-                        contentDescription = "大鲸鲸",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(108.dp)
-                            .clip(CircleShape)
-                            .border(2.dp, palette.accent.copy(alpha = 0.35f), CircleShape)
-                            .combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onOpenHubPage,
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSwitchToLittle()
-                                }
-                            )
+                    BigJingjingPetAvatar(
+                        state = bigJingjingState,
+                        size = 132.dp,
+                        interactive = true,
+                        onTap = onOpenHubPage,
+                        onLongClick = onSwitchToLittle
                     )
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -437,35 +440,14 @@ fun BigJingjingChatScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(66.dp)
-                        .shadow(if (palette.isDark) 0.dp else 6.dp, CircleShape, spotColor = palette.accent.copy(alpha = 0.25f))
-                        .clip(CircleShape)
-                        .border(
-                            width = if (isSending) 2.5.dp else 1.5.dp,
-                            color = if (isSending) palette.accent else palette.accent.copy(alpha = 0.35f),
-                            shape = CircleShape
-                        )
-                        .combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onOpenHubPage,
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSwitchToLittle()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.avatar_big_jingjing),
-                        contentDescription = "大鲸鲸",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                BigJingjingPetAvatar(
+                    state = bigJingjingState,
+                    size = 76.dp,
+                    interactive = true,
+                    onTap = onOpenHubPage,
+                    onLongClick = onSwitchToLittle,
+                    modifier = Modifier.align(Alignment.Center)
+                )
 
                 Box(
                     modifier = Modifier
@@ -939,11 +921,11 @@ private fun HubMessageItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.avatar_big_jingjing),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(22.dp).clip(CircleShape)
+                    BigJingjingPetAvatar(
+                        state = JingjingState.IDLE,
+                        size = 28.dp,
+                        interactive = false,
+                        allowSleep = false
                     )
                     Text("大鲸鲸", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
                     if (timeLabel.isNotEmpty()) {
@@ -998,11 +980,16 @@ private fun HubStreamingCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.avatar_big_jingjing),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(22.dp).clip(CircleShape)
+            BigJingjingPetAvatar(
+                state = if (!statusNote.isNullOrBlank() && (
+                    statusNote.contains("查") || statusNote.contains("翻") || statusNote.contains("记") ||
+                        statusNote.contains("看") || statusNote.contains("联系") || statusNote.contains("找") ||
+                        statusNote.contains("处理") || statusNote.contains("调用")
+                    )
+                ) JingjingState.WORKING else JingjingState.THINKING,
+                size = 28.dp,
+                interactive = false,
+                allowSleep = false
             )
             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = palette.accent)
             Text(
