@@ -18,6 +18,7 @@ import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.HubHealthDto
 import com.personal10k.app.data.ai.HubMemorySnapshotDto
 import com.personal10k.app.data.ai.HubMessageDto
+import com.personal10k.app.data.ai.HubStepDto
 import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.data.ai.HubPeerQueryEvent
 import com.personal10k.app.data.ai.ImageEncoder
@@ -239,6 +240,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hubStatusNote = MutableStateFlow<String?>(null)
     val hubStatusNote: StateFlow<String?> = _hubStatusNote.asStateFlow()
+
+    private val _hubLiveSteps = MutableStateFlow<List<HubStepDto>>(emptyList())
+    val hubLiveSteps: StateFlow<List<HubStepDto>> = _hubLiveSteps.asStateFlow()
+
+    private val _hubTurnStartMs = MutableStateFlow(0L)
+    val hubTurnStartMs: StateFlow<Long> = _hubTurnStartMs.asStateFlow()
 
     private val _isHubSending = MutableStateFlow(false)
     val isHubSending: StateFlow<Boolean> = _isHubSending.asStateFlow()
@@ -2101,7 +2108,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _hubPendingImages.value = emptyList()
         _hubPendingDocs.value = emptyList()
         _hubStreamingText.value = ""
-        _hubStatusNote.value = if (images.isNotEmpty()) "大鲸鲸正在看图…" else "大鲸鲸正在思考…"
+        _hubLiveSteps.value = emptyList()
+        _hubTurnStartMs.value = System.currentTimeMillis()
+        _hubStatusNote.value = if (images.isNotEmpty()) "正在看图…" else "正在思考…"
 
         hubChatJob?.cancel()
         hubChatJob = viewModelScope.launch(Dispatchers.IO) {
@@ -2117,10 +2126,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     onDelta = { acc ->
                         _hubStreamingText.value = acc
-                        _hubStatusNote.value = "大鲸鲸正在回复…"
+                        _hubStatusNote.value = "正在回复…"
                     },
                     onTool = { note ->
                         _hubStatusNote.value = if (note.startsWith("正在") || note.startsWith("大鲸鲸")) note else "正在处理 $note…"
+                    },
+                    onStep = { step ->
+                        val cur = _hubLiveSteps.value.toMutableList()
+                        val idx = cur.indexOfFirst { it.id == step.id && step.id.isNotBlank() }
+                        if (idx >= 0) cur[idx] = step else cur.add(step)
+                        _hubLiveSteps.value = cur
                     },
                     onDone = { savedMsg, err ->
                         if (savedMsg != null) {
@@ -2134,12 +2149,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         _hubStreamingText.value = ""
                         _hubStatusNote.value = null
+                        _hubLiveSteps.value = emptyList()
+                        _hubTurnStartMs.value = 0L
                         _isHubSending.value = false
                     },
                     onError = { errMsg ->
                         _banner.value = UiBanner("大鲸鲸回复失败：$errMsg", isError = true)
                         _hubStreamingText.value = ""
                         _hubStatusNote.value = null
+                        _hubLiveSteps.value = emptyList()
+                        _hubTurnStartMs.value = 0L
                         _isHubSending.value = false
                     }
                 )
@@ -2149,6 +2168,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _hubStreamingText.value = ""
                 _hubStatusNote.value = null
+                _hubLiveSteps.value = emptyList()
+                _hubTurnStartMs.value = 0L
                 _isHubSending.value = false
             }
         }
@@ -2159,6 +2180,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hubChatJob?.cancel()
         _hubStreamingText.value = ""
         _hubStatusNote.value = null
+        _hubLiveSteps.value = emptyList()
+        _hubTurnStartMs.value = 0L
         _isHubSending.value = false
     }
 

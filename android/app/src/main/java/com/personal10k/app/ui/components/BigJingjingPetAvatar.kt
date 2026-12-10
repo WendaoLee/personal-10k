@@ -3,6 +3,7 @@ package com.personal10k.app.ui.components
 import android.content.res.Resources
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -10,11 +11,15 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,9 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +51,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.personal10k.app.R
+import com.personal10k.app.ui.theme.LocalP10kPalette
 import kotlinx.coroutines.delay
 import java.util.concurrent.ConcurrentHashMap
 
@@ -63,6 +76,7 @@ private object BigJingjingSheetCache {
 /**
  * Animated adult Big Jingjing companion powered by 2x2 transparent WebP sprite sheets
  * matching her official 3-view character sheet across idle/think/busy/wave/sleep/blocked states.
+ * Framed inside a Muse-style porcelain-white / soft-sky circular medallion by default.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -71,6 +85,8 @@ fun BigJingjingPetAvatar(
     size: Dp = 64.dp,
     interactive: Boolean = true,
     allowSleep: Boolean = true,
+    framed: Boolean = true,
+    showActiveRing: Boolean = false,
     contentDescription: String = "大鲸鲸",
     onTap: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
@@ -78,21 +94,31 @@ fun BigJingjingPetAvatar(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val palette = LocalP10kPalette.current
 
     var activeSheetRes by remember { mutableIntStateOf(R.drawable.big_pet_idle) }
     var frameIndex by remember { mutableIntStateOf(0) }
     var pokeNonce by remember { mutableIntStateOf(0) }
     var isWaving by remember { mutableStateOf(false) }
 
-    val breatheTransition = rememberInfiniteTransition(label = "big_jingjing_breathe")
-    val breatheOffsetY by breatheTransition.animateFloat(
+    val motionTransition = rememberInfiniteTransition(label = "big_jingjing_motion")
+    val breatheOffsetY by motionTransition.animateFloat(
         initialValue = 0f,
-        targetValue = -2.2f,
+        targetValue = -1.8f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1550, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "big_breathe_y"
+    )
+    val ringRotation by motionTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "big_ring_rot"
     )
 
     LaunchedEffect(state, pokeNonce) {
@@ -185,6 +211,27 @@ fun BigJingjingPetAvatar(
     }
 
     val applyBreath = state == JingjingState.IDLE || state == JingjingState.THINKING
+    val outerPad = if (framed && size >= 48.dp) 3.dp else if (framed) 1.5.dp else 0.dp
+    val rimWidth = if (size >= 56.dp) 2.2.dp else 1.2.dp
+    val shadowElev = when {
+        !framed || palette.isDark -> 0.dp
+        size >= 56.dp -> 7.dp
+        else -> 2.dp
+    }
+
+    val medallionBg = remember(palette.isDark) {
+        if (palette.isDark) {
+            Brush.radialGradient(
+                colors = listOf(Color(0xFF28354D), Color(0xFF1C2538), Color(0xFF131A29))
+            )
+        } else {
+            Brush.radialGradient(
+                colors = listOf(Color(0xFFFFFFFF), Color(0xFFEEF5FF), Color(0xFFDBEAFE))
+            )
+        }
+    }
+    val rimColor = if (palette.isDark) Color(0xFF2B364C) else Color.White
+    val calmRingColor = if (palette.isDark) palette.accent.copy(alpha = 0.34f) else palette.accent.copy(alpha = 0.22f)
 
     Box(
         modifier = modifier
@@ -214,30 +261,87 @@ fun BigJingjingPetAvatar(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (sheetBitmap != null) {
-            val cellW = sheetBitmap.width / BIG_SHEET_COLS
-            val cellH = sheetBitmap.height / BIG_SHEET_ROWS
-            val clamped = frameIndex.coerceIn(0, BIG_SHEET_FRAMES - 1)
-            val col = clamped % BIG_SHEET_COLS
-            val row = clamped / BIG_SHEET_COLS
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (applyBreath) translationY = breatheOffsetY
+        if (framed) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = if (showActiveRing) 2.2.dp.toPx() else 1.1.dp.toPx()
+                val radius = (this.size.minDimension - strokePx) / 2f
+                if (showActiveRing) {
+                    rotate(degrees = ringRotation) {
+                        drawCircle(
+                            brush = Brush.sweepGradient(
+                                0.0f to palette.accent.copy(alpha = 0.08f),
+                                0.28f to palette.accent,
+                                0.52f to Color(0xFF38BDF8),
+                                0.78f to palette.accent.copy(alpha = 0.08f),
+                                1.0f to palette.accent.copy(alpha = 0.08f)
+                            ),
+                            radius = radius,
+                            center = Offset(this.size.width / 2f, this.size.height / 2f),
+                            style = Stroke(width = strokePx)
+                        )
                     }
-            ) {
-                val dstW = this.size.width.toInt().coerceAtLeast(1)
-                val dstH = this.size.height.toInt().coerceAtLeast(1)
-                drawImage(
-                    image = sheetBitmap,
-                    srcOffset = IntOffset(col * cellW, row * cellH),
-                    srcSize = IntSize(cellW, cellH),
-                    dstOffset = IntOffset.Zero,
-                    dstSize = IntSize(dstW, dstH),
-                    filterQuality = FilterQuality.High
-                )
+                } else if (size >= 44.dp) {
+                    drawCircle(
+                        color = calmRingColor,
+                        radius = radius,
+                        center = Offset(this.size.width / 2f, this.size.height / 2f),
+                        style = Stroke(width = strokePx)
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(outerPad)
+                .then(
+                    if (framed) {
+                        Modifier
+                            .shadow(
+                                elevation = shadowElev,
+                                shape = CircleShape,
+                                spotColor = palette.accent.copy(alpha = 0.28f),
+                                ambientColor = palette.accent.copy(alpha = 0.14f)
+                            )
+                            .clip(CircleShape)
+                            .background(medallionBg)
+                            .border(rimWidth, rimColor, CircleShape)
+                    } else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (sheetBitmap != null) {
+                val cellW = sheetBitmap.width / BIG_SHEET_COLS
+                val cellH = sheetBitmap.height / BIG_SHEET_ROWS
+                val clamped = frameIndex.coerceIn(0, BIG_SHEET_FRAMES - 1)
+                val col = clamped % BIG_SHEET_COLS
+                val row = clamped / BIG_SHEET_COLS
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (framed) {
+                                scaleX = 1.09f
+                                scaleY = 1.09f
+                                translationY = (this.size.height * 0.075f) + (if (applyBreath) breatheOffsetY else 0f)
+                            } else if (applyBreath) {
+                                translationY = breatheOffsetY
+                            }
+                        }
+                ) {
+                    val dstW = this.size.width.toInt().coerceAtLeast(1)
+                    val dstH = this.size.height.toInt().coerceAtLeast(1)
+                    drawImage(
+                        image = sheetBitmap,
+                        srcOffset = IntOffset(col * cellW, row * cellH),
+                        srcSize = IntSize(cellW, cellH),
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(dstW, dstH),
+                        filterQuality = FilterQuality.High
+                    )
+                }
             }
         }
     }

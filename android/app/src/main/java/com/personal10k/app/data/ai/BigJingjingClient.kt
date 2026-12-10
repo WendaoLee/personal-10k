@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -22,6 +23,33 @@ import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
 @Serializable
+data class HubStepDto(
+    val id: String = "",
+    val tool: String = "",
+    val label: String = "",
+    val detail: String = "",
+    val status: String = "done",
+    val durationSec: Double = 0.0,
+    val kind: String = "tool"
+)
+
+@Serializable
+data class HubVisualItemDto(
+    val label: String = "",
+    val value: String = "",
+    val status: String = "neutral",
+    val note: String = ""
+)
+
+@Serializable
+data class HubVisualCardDto(
+    val cardType: String = "checklist",
+    val title: String = "",
+    val subtitle: String = "",
+    val items: List<HubVisualItemDto> = emptyList()
+)
+
+@Serializable
 data class HubMessageDto(
     val id: Long = 0L,
     val role: String = "assistant",
@@ -30,6 +58,8 @@ data class HubMessageDto(
     val title: String = "",
     val text: String = "",
     val toolsUsed: List<String> = emptyList(),
+    val steps: List<HubStepDto> = emptyList(),
+    val visuals: List<HubVisualCardDto> = emptyList(),
     val agyConversationId: String = "",
     val createdAt: Long = 0L,
     val readAt: Long? = null
@@ -556,6 +586,7 @@ class BigJingjingClient {
         onUserSaved: (HubMessageDto) -> Unit,
         onDelta: (String) -> Unit,
         onTool: (String) -> Unit,
+        onStep: (HubStepDto) -> Unit = {},
         onDone: (HubMessageDto?, String?) -> Unit,
         onError: (String) -> Unit
     ): Call {
@@ -619,6 +650,10 @@ class BigJingjingClient {
                         "delta" -> {
                             val acc = el["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                             if (acc.isNotEmpty()) onDelta(acc)
+                        }
+                        "step" -> {
+                            val step = parseStepDto(el)
+                            if (step.label.isNotBlank()) onStep(step)
                         }
                         "status" -> {
                             val note = el["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -737,8 +772,46 @@ class BigJingjingClient {
         }
     }
 
+    private fun parseStepDto(o: JsonObject): HubStepDto {
+        return HubStepDto(
+            id = o["id"]?.jsonPrimitive?.contentOrNull ?: "",
+            tool = o["tool"]?.jsonPrimitive?.contentOrNull ?: "",
+            label = o["label"]?.jsonPrimitive?.contentOrNull ?: "",
+            detail = o["detail"]?.jsonPrimitive?.contentOrNull ?: "",
+            status = o["status"]?.jsonPrimitive?.contentOrNull ?: "done",
+            durationSec = o["durationSec"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: "tool"
+        )
+    }
+
+    private fun parseVisualCardDto(o: JsonObject): HubVisualCardDto {
+        val items = o["items"]?.jsonArray?.mapNotNull { el ->
+            val io = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val lbl = io["label"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (lbl.isBlank()) return@mapNotNull null
+            HubVisualItemDto(
+                label = lbl,
+                value = io["value"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                status = io["status"]?.jsonPrimitive?.contentOrNull ?: "neutral",
+                note = io["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            )
+        }.orEmpty()
+        return HubVisualCardDto(
+            cardType = o["cardType"]?.jsonPrimitive?.contentOrNull ?: "checklist",
+            title = o["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            subtitle = o["subtitle"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            items = items
+        )
+    }
+
     private fun parseMessageDto(obj: JsonObject): HubMessageDto {
         val tools = obj["toolsUsed"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        val steps = obj["steps"]?.jsonArray?.mapNotNull { el ->
+            runCatching { parseStepDto(el.jsonObject) }.getOrNull()
+        }?.filter { it.label.isNotBlank() }.orEmpty()
+        val visuals = obj["visuals"]?.jsonArray?.mapNotNull { el ->
+            runCatching { parseVisualCardDto(el.jsonObject) }.getOrNull()
+        }?.filter { it.title.isNotBlank() || it.items.isNotEmpty() }.orEmpty()
         return HubMessageDto(
             id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L,
             role = obj["role"]?.jsonPrimitive?.contentOrNull ?: "assistant",
@@ -747,6 +820,8 @@ class BigJingjingClient {
             title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "",
             text = obj["text"]?.jsonPrimitive?.contentOrNull ?: "",
             toolsUsed = tools,
+            steps = steps,
+            visuals = visuals,
             agyConversationId = obj["agyConversationId"]?.jsonPrimitive?.contentOrNull ?: "",
             createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
             readAt = obj["readAt"]?.jsonPrimitive?.longOrNull

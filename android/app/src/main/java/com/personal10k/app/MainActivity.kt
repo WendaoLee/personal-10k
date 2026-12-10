@@ -65,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -211,6 +212,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     }
 
     val palette = LocalP10kPalette.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val unsynced by vm.unsyncedEntries.collectAsState()
     val accounts by vm.cachedAccounts.collectAsState()
@@ -258,6 +260,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val hubMessages by vm.hubMessages.collectAsState()
     val hubStreamingText by vm.hubStreamingText.collectAsState()
     val hubStatusNote by vm.hubStatusNote.collectAsState()
+    val hubLiveSteps by vm.hubLiveSteps.collectAsState()
+    val hubTurnStartMs by vm.hubTurnStartMs.collectAsState()
     val isHubSending by vm.isHubSending.collectAsState()
     val isHubLoading by vm.isHubLoading.collectAsState()
     val hubHealth by vm.hubHealth.collectAsState()
@@ -450,6 +454,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         messages = hubMessages,
                         streamingText = hubStreamingText,
                         statusNote = hubStatusNote,
+                        liveSteps = hubLiveSteps,
+                        turnStartMs = hubTurnStartMs,
                         pendingImages = hubPendingImages,
                         pendingDocs = hubPendingDocs,
                         isOcringDoc = isHubOcringDoc,
@@ -468,6 +474,11 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         onStop = vm::stopBigJingjingGeneration,
                         onNewTopic = vm::startNewBigJingjingTopic,
                         onSendTestPush = vm::sendBigJingjingTestPush,
+                        onOpenUrl = { url ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        },
                         onOpenHubPage = {
                             vm.loadBigJingjingMemory()
                             showBigHubScreen = true

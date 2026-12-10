@@ -52,16 +52,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.MicNone
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -104,6 +111,8 @@ import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
+import com.personal10k.app.data.ai.HubStepDto
+import com.personal10k.app.data.ai.HubVisualCardDto
 import com.personal10k.app.ui.components.BigJingjingPetAvatar
 import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.components.MarkdownText
@@ -113,6 +122,7 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val hubTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
@@ -122,6 +132,8 @@ fun BigJingjingChatScreen(
     messages: List<HubMessageDto>,
     streamingText: String,
     statusNote: String?,
+    liveSteps: List<HubStepDto> = emptyList(),
+    turnStartMs: Long = 0L,
     pendingImages: List<EncodedImage>,
     pendingDocs: List<AttachedDocument>,
     isOcringDoc: Boolean,
@@ -140,6 +152,7 @@ fun BigJingjingChatScreen(
     onStop: () -> Unit,
     onNewTopic: () -> Unit,
     onSendTestPush: () -> Unit,
+    onOpenUrl: (String) -> Unit = {},
     onOpenHubPage: () -> Unit,
     onSwitchToLittle: () -> Unit,
     onBack: () -> Unit
@@ -303,6 +316,7 @@ fun BigJingjingChatScreen(
 
     val bigJingjingState = when {
         isOcringDoc || isTranscribingVoice -> JingjingState.WORKING
+        isSending && liveSteps.any { it.status == "running" } -> JingjingState.WORKING
         isSending && !statusNote.isNullOrBlank() && (
             statusNote.contains("查") || statusNote.contains("翻") || statusNote.contains("记") ||
                 statusNote.contains("看") || statusNote.contains("联系") || statusNote.contains("找") ||
@@ -339,8 +353,10 @@ fun BigJingjingChatScreen(
                 ) {
                     BigJingjingPetAvatar(
                         state = bigJingjingState,
-                        size = 132.dp,
+                        size = 124.dp,
                         interactive = true,
+                        framed = true,
+                        showActiveRing = isSending,
                         onTap = onOpenHubPage,
                         onLongClick = onSwitchToLittle
                     )
@@ -379,7 +395,8 @@ fun BigJingjingChatScreen(
                             userBubbleBg = userBubbleBg,
                             cardBg = cardBg,
                             hairline = hairline,
-                            onCopy = { clipboard.setText(AnnotatedString(msg.text)) }
+                            onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
+                            onOpenUrl = onOpenUrl
                         )
                     }
                     if (isSending || streamingText.isNotBlank()) {
@@ -387,26 +404,29 @@ fun BigJingjingChatScreen(
                             HubStreamingCard(
                                 text = streamingText,
                                 statusNote = statusNote,
+                                liveSteps = liveSteps,
+                                turnStartMs = turnStartMs,
                                 cardBg = cardBg,
-                                hairline = hairline
+                                hairline = hairline,
+                                onOpenUrl = onOpenUrl
                             )
                         }
                     }
                 }
             }
 
-            // Soft borderless top fade scrim
+            // Soft Muse top mist scrim so scrolling text melts cleanly behind circular medallion
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(statusBarTopDp + 94.dp)
+                    .height(statusBarTopDp + 102.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to chatBg,
-                                0.56f to chatBg.copy(alpha = 0.88f),
-                                0.82f to chatBg.copy(alpha = 0.36f),
+                                0.64f to chatBg.copy(alpha = 0.93f),
+                                0.86f to chatBg.copy(alpha = 0.44f),
                                 1.0f to Color.Transparent
                             )
                         )
@@ -442,8 +462,10 @@ fun BigJingjingChatScreen(
 
                 BigJingjingPetAvatar(
                     state = bigJingjingState,
-                    size = 76.dp,
+                    size = 74.dp,
                     interactive = true,
+                    framed = true,
+                    showActiveRing = isSending,
                     onTap = onOpenHubPage,
                     onLongClick = onSwitchToLittle,
                     modifier = Modifier.align(Alignment.Center)
@@ -797,7 +819,8 @@ private fun HubMessageItem(
     userBubbleBg: Color,
     cardBg: Color,
     hairline: Color,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
     val timeLabel = remember(msg.createdAt) {
@@ -805,14 +828,47 @@ private fun HubMessageItem(
         else Instant.ofEpochMilli(msg.createdAt).atZone(ZoneId.systemDefault()).format(hubTimeFmt)
     }
 
+    val isPeerDialogue = msg.kind == "peer_dialogue" || msg.sourceLabel.contains("↔")
+    val isVisualCardBlock = msg.kind == "visual_card" && msg.visuals.isNotEmpty()
+
     when {
+        isVisualCardBlock -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                msg.visuals.forEach { card ->
+                    HubVisualCardBlock(
+                        card = card,
+                        cardBg = cardBg,
+                        hairline = hairline,
+                        timeLabel = timeLabel,
+                        standalone = true,
+                        onOpenUrl = onOpenUrl
+                    )
+                }
+            }
+        }
+
+        isPeerDialogue -> {
+            HubPeerDialogueCard(
+                msg = msg,
+                timeLabel = timeLabel,
+                cardBg = cardBg,
+                hairline = hairline,
+                onOpenUrl = onOpenUrl
+            )
+        }
+
         msg.kind == "context_ingest" -> {
+            var expanded by remember(msg.id) { mutableStateOf(msg.text.length <= 160) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(cardBg)
-                    .border(0.6.dp, palette.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                    .border(0.6.dp, palette.accent.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
+                    .clickable { expanded = !expanded }
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -836,19 +892,41 @@ private fun HubMessageItem(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (timeLabel.isNotEmpty()) {
-                        Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (timeLabel.isNotEmpty()) {
+                            Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
+                        }
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = palette.ink3,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
                 if (msg.title.isNotBlank()) {
                     Text(
                         text = msg.title,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.ink
                     )
                 }
-                MarkdownText(markdown = msg.text, textColor = palette.ink)
+                if (expanded) {
+                    MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
+                } else {
+                    Text(
+                        text = msg.text.replace(Regex("[*#`>]"), "").replace("\n", " "),
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = palette.ink2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -888,7 +966,7 @@ private fun HubMessageItem(
                             Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
                         }
                     }
-                    MarkdownText(markdown = msg.text, textColor = palette.ink)
+                    MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
                 }
             }
         }
@@ -913,6 +991,7 @@ private fun HubMessageItem(
         }
 
         else -> {
+            var traceExpanded by remember(msg.id) { mutableStateOf(false) }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -925,7 +1004,8 @@ private fun HubMessageItem(
                         state = JingjingState.IDLE,
                         size = 28.dp,
                         interactive = false,
-                        allowSleep = false
+                        allowSleep = false,
+                        framed = true
                     )
                     Text("大鲸鲸", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
                     if (timeLabel.isNotEmpty()) {
@@ -939,9 +1019,61 @@ private fun HubMessageItem(
                         .background(cardBg)
                         .border(0.5.dp, hairline, RoundedCornerShape(16.dp))
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    MarkdownText(markdown = msg.text, textColor = palette.ink)
+                    if (msg.steps.isNotEmpty()) {
+                        val totalSec = remember(msg.steps) {
+                            val sum = msg.steps.sumOf { it.durationSec }
+                            if (sum >= 0.1) String.format(Locale.US, " · %.1fs", sum) else ""
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.accentSoft)
+                                .clickable { traceExpanded = !traceExpanded }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "已核对 ${msg.steps.size} 步$totalSec",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.accent
+                            )
+                            Icon(
+                                imageVector = if (traceExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        if (traceExpanded) {
+                            HubStepTimelineBox(steps = msg.steps, hairline = hairline)
+                        }
+                    }
+
+                    MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
+
+                    if (msg.visuals.isNotEmpty()) {
+                        msg.visuals.forEach { card ->
+                            HubVisualCardBlock(
+                                card = card,
+                                cardBg = if (palette.isDark) Color(0xFF151922) else Color(0xFFF7F9FC),
+                                hairline = hairline,
+                                timeLabel = "",
+                                standalone = false,
+                                onOpenUrl = onOpenUrl
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
@@ -964,50 +1096,671 @@ private fun HubMessageItem(
     }
 }
 
+/**
+ * Dedicated standalone collapsible block for cross-agent dialogues (e.g. 大鲸鲸 ↔ 阿霁 / 小鲸鲸).
+ * Shows a compact preview by default so it stays distinct without duplicating Big Jingjing's summary.
+ */
+@Composable
+private fun HubPeerDialogueCard(
+    msg: HubMessageDto,
+    timeLabel: String,
+    cardBg: Color,
+    hairline: Color,
+    onOpenUrl: (String) -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    var expanded by remember(msg.id) { mutableStateOf(false) }
+
+    // Split stored "**X问**：...\n\n**Y答**：..." into clean question & answer parts
+    val qaParts = remember(msg.text) {
+        val parts = msg.text.split(Regex("\n{2,}(?=\\*\\*[^*]+答\\*\\*[：:])"), limit = 2)
+        if (parts.size == 2) {
+            val qClean = parts[0].replace(Regex("^\\*\\*[^*]+问\\*\\*[：:]\\s*"), "").trim()
+            val aHeader = Regex("^\\*\\*([^*]+答)\\*\\*[：:]").find(parts[1])?.groupValues?.getOrNull(1) ?: "搭档回复"
+            val aClean = parts[1].replace(Regex("^\\*\\*[^*]+答\\*\\*[：:]\\s*"), "").trim()
+            Triple(qClean, aHeader, aClean)
+        } else {
+            Triple("", "", msg.text.trim())
+        }
+    }
+
+    val subBg = if (palette.isDark) Color(0xFF151922) else Color(0xFFF6F8FC)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(cardBg)
+            .border(0.6.dp, palette.indigo.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+            .clickable { expanded = !expanded }
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(palette.indigo.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Forum,
+                    contentDescription = null,
+                    tint = palette.indigo,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Text(
+                text = msg.sourceLabel.ifBlank { "跨端对话" },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.indigo,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (msg.title.isNotBlank() && msg.title != msg.sourceLabel) {
+                Text(
+                    text = "· ${msg.title}",
+                    fontSize = 12.sp,
+                    color = palette.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (timeLabel.isNotEmpty()) {
+                Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = palette.ink3,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        if (!expanded) {
+            if (qaParts.first.isNotBlank()) {
+                Text(
+                    text = "问：${qaParts.first}",
+                    fontSize = 12.5.sp,
+                    color = palette.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = qaParts.third.replace(Regex("[*#`>]"), "").replace("\n", " "),
+                fontSize = 13.sp,
+                lineHeight = 18.5.sp,
+                color = palette.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            if (qaParts.first.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(subBg)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("提问", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.ink3)
+                    Text(qaParts.first, fontSize = 13.5.sp, lineHeight = 20.sp, color = palette.ink)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(subBg)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (qaParts.second.isNotBlank()) {
+                    Text(qaParts.second, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.indigo)
+                }
+                MarkdownText(markdown = qaParts.third, textColor = palette.ink, onOpenUrl = onOpenUrl)
+            }
+        }
+    }
+}
+
+/**
+ * Live generation block:
+ * - Default collapsed: shows ONLY the latest active step + live elapsed timer + expand chevron.
+ * - Tap to expand: reveals the complete vertical step timeline with done/running states & durations.
+ */
 @Composable
 private fun HubStreamingCard(
     text: String,
     statusNote: String?,
+    liveSteps: List<HubStepDto>,
+    turnStartMs: Long,
     cardBg: Color,
-    hairline: Color
+    hairline: Color,
+    onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
+    var expanded by remember { mutableStateOf(false) }
+    var elapsedSec by remember(turnStartMs) { mutableStateOf(0.0) }
+
+    LaunchedEffect(turnStartMs) {
+        if (turnStartMs <= 0L) return@LaunchedEffect
+        while (true) {
+            elapsedSec = ((System.currentTimeMillis() - turnStartMs).coerceAtLeast(0L)) / 1000.0
+            delay(200L)
+        }
+    }
+
+    val latestStep = liveSteps.lastOrNull { it.status == "running" } ?: liveSteps.lastOrNull()
+    val isWorking = liveSteps.any { it.status == "running" } || (
+        !statusNote.isNullOrBlank() && (
+            statusNote.contains("查") || statusNote.contains("翻") || statusNote.contains("记") ||
+                statusNote.contains("看") || statusNote.contains("联系") || statusNote.contains("找") ||
+                statusNote.contains("处理") || statusNote.contains("调用")
+            )
+        )
+
+    val liveLabel = when {
+        text.isNotBlank() -> "正在整理回复…"
+        latestStep != null -> buildString {
+            append(latestStep.label)
+            if (latestStep.detail.isNotBlank()) {
+                append(" · ")
+                append(latestStep.detail)
+            }
+        }
+        else -> statusNote?.ifBlank { null } ?: "正在思考…"
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             BigJingjingPetAvatar(
-                state = if (!statusNote.isNullOrBlank() && (
-                    statusNote.contains("查") || statusNote.contains("翻") || statusNote.contains("记") ||
-                        statusNote.contains("看") || statusNote.contains("联系") || statusNote.contains("找") ||
-                        statusNote.contains("处理") || statusNote.contains("调用")
-                    )
-                ) JingjingState.WORKING else JingjingState.THINKING,
+                state = if (isWorking) JingjingState.WORKING else JingjingState.THINKING,
                 size = 28.dp,
                 interactive = false,
-                allowSleep = false
+                allowSleep = false,
+                framed = true,
+                showActiveRing = true
             )
-            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = palette.accent)
-            Text(
-                text = statusNote?.ifBlank { null } ?: "大鲸鲸正在处理…",
-                fontSize = 12.sp,
-                color = palette.accent
-            )
+            Text("大鲸鲸", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
+            Spacer(Modifier.weight(1f))
+            if (turnStartMs > 0L) {
+                Text(
+                    text = String.format(Locale.US, "%.1fs", elapsedSec),
+                    fontSize = 11.5.sp,
+                    color = palette.accent,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
-        if (text.isNotBlank()) {
-            Box(
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(cardBg)
+                .border(0.5.dp, hairline, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Single-line active step bar (default) — tap to expand full step timeline
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(cardBg)
-                    .border(0.5.dp, hairline, RoundedCornerShape(16.dp))
-                    .padding(14.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(if (liveSteps.isNotEmpty()) Modifier.clickable { expanded = !expanded } else Modifier)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                MarkdownText(markdown = text, textColor = palette.ink)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = palette.accent
+                )
+                Text(
+                    text = liveLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (liveSteps.isNotEmpty()) {
+                    Text(
+                        text = "${liveSteps.size}步",
+                        fontSize = 11.sp,
+                        color = palette.ink3
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = palette.ink3,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            if (expanded && liveSteps.isNotEmpty()) {
+                HubStepTimelineBox(steps = liveSteps, hairline = hairline)
+            }
+
+            if (text.isNotBlank()) {
+                HorizontalDivider(color = hairline, thickness = 0.6.dp)
+                MarkdownText(markdown = text, textColor = palette.ink, onOpenUrl = onOpenUrl)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubStepTimelineBox(
+    steps: List<HubStepDto>,
+    hairline: Color
+) {
+    val palette = LocalP10kPalette.current
+    val boxBg = if (palette.isDark) Color(0xFF141821) else Color(0xFFF7F9FC)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(boxBg)
+            .border(0.5.dp, hairline, RoundedCornerShape(12.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        steps.forEach { step ->
+            val isDone = step.status == "done"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isDone) palette.positive.copy(alpha = 0.14f) else palette.accentSoft
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isDone) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = palette.positive,
+                            modifier = Modifier.size(10.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = step.label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isDone) FontWeight.Normal else FontWeight.Medium,
+                        color = if (isDone) palette.ink2 else palette.ink
+                    )
+                    if (step.detail.isNotBlank()) {
+                        Text(
+                            text = step.detail,
+                            fontSize = 11.5.sp,
+                            color = palette.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (step.durationSec >= 0.1) {
+                    Text(
+                        text = String.format(Locale.US, "%.1fs", step.durationSec),
+                        fontSize = 11.sp,
+                        color = palette.ink3
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Native structured visual card block rendered for `hub_show_card` standalone messages
+ * (`metrics`, `checklist`, `timeline`, `compare`) as well as automatic action/source cards
+ * (`reminder`, `self_task`, `memory`, `sources`).
+ */
+@Composable
+private fun HubVisualCardBlock(
+    card: HubVisualCardDto,
+    cardBg: Color,
+    hairline: Color,
+    timeLabel: String,
+    standalone: Boolean,
+    onOpenUrl: (String) -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    val itemFill = if (palette.isDark) Color(0xFF1F2532) else Color(0xFFF4F6FA)
+
+    fun statusColor(st: String): Color = when (st.lowercase()) {
+        "done", "positive" -> palette.positive
+        "urgent", "negative" -> palette.negative
+        "pending" -> palette.accent
+        else -> palette.ink2
+    }
+
+    if (card.cardType == "sources") {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                card.items.take(6).forEach { it ->
+                    val targetUrl = it.value
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.accentSoft)
+                            .clickable(enabled = targetUrl.startsWith("http")) { onOpenUrl(targetUrl) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = it.label,
+                            fontSize = 11.5.sp,
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 160.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(if (standalone) 16.dp else 12.dp))
+            .background(cardBg)
+            .border(0.6.dp, hairline, RoundedCornerShape(if (standalone) 16.dp else 12.dp))
+            .padding(if (standalone) 14.dp else 11.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (card.cardType == "reminder" || card.cardType == "self_task") {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Text(
+                    text = card.title.ifBlank { "概览" },
+                    fontSize = if (standalone) 14.5.sp else 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (timeLabel.isNotEmpty()) {
+                Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
+            } else if (card.subtitle.isNotBlank()) {
+                Text(card.subtitle, fontSize = 11.5.sp, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        if (standalone && card.subtitle.isNotBlank()) {
+            Text(card.subtitle, fontSize = 12.sp, color = palette.ink2)
+        }
+
+        when (card.cardType) {
+            "metrics" -> {
+                val rows = card.items.chunked(2)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { m ->
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(itemFill)
+                                        .padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = m.label,
+                                        fontSize = 11.5.sp,
+                                        color = palette.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = m.value.ifBlank { "—" },
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (m.status == "neutral") palette.ink else statusColor(m.status),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (m.note.isNotBlank()) {
+                                        Text(
+                                            text = m.note,
+                                            fontSize = 11.sp,
+                                            color = palette.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            "timeline" -> {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    card.items.forEach { item ->
+                        val c = statusColor(item.status)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 5.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (item.status == "neutral") palette.accent else c)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.label,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.ink,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (item.value.isNotBlank()) {
+                                        Text(
+                                            text = item.value,
+                                            fontSize = 11.5.sp,
+                                            color = palette.accent,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                                if (item.note.isNotBlank()) {
+                                    Text(item.note, fontSize = 12.sp, color = palette.ink2, lineHeight = 17.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "compare" -> {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    card.items.forEachIndexed { idx, item ->
+                        if (idx > 0) HorizontalDivider(color = hairline, thickness = 0.5.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = item.label,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.ink2,
+                                modifier = Modifier.widthIn(min = 72.dp, max = 104.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (item.value.isNotBlank()) {
+                                    Text(
+                                        text = item.value,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (item.status == "neutral") palette.ink else statusColor(item.status)
+                                    )
+                                }
+                                if (item.note.isNotBlank()) {
+                                    Text(item.note, fontSize = 12.sp, color = palette.ink2, lineHeight = 17.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // checklist / reminder / self_task / memory
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    card.items.forEach { item ->
+                        val isDone = item.status == "done"
+                        val accentCol = statusColor(item.status)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 3.dp)
+                                    .size(15.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isDone) palette.positive.copy(alpha = 0.15f)
+                                        else accentCol.copy(alpha = 0.14f)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDone) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = palette.positive,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(accentCol)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.label,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isDone) palette.ink2 else palette.ink,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (item.value.isNotBlank()) {
+                                        Text(
+                                            text = item.value,
+                                            fontSize = 11.5.sp,
+                                            color = accentCol,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                                if (item.note.isNotBlank()) {
+                                    Text(item.note, fontSize = 12.sp, color = palette.ink2, lineHeight = 17.sp)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
