@@ -213,6 +213,59 @@ data class AiTurnTraceEntity(
     val dirty: Boolean = true
 )
 
+@Entity(
+    tableName = "hub_messages_cache",
+    indices = [Index(value = ["createdAt"])]
+)
+data class HubMessageCacheEntity(
+    @PrimaryKey val id: Long,
+    val role: String,
+    val kind: String = "chat",
+    val sourceLabel: String = "",
+    val title: String = "",
+    val text: String,
+    val toolsUsedJson: String = "[]",
+    val stepsJson: String = "[]",
+    val visualsJson: String = "[]",
+    val agyConversationId: String = "",
+    val createdAt: Long = 0L,
+    val readAt: Long? = null
+)
+
+@Entity(tableName = "hub_kv_cache")
+data class HubKvCacheEntity(
+    @PrimaryKey val key: String,
+    val valueJson: String,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface HubCacheDao {
+    @Query("SELECT * FROM (SELECT * FROM hub_messages_cache ORDER BY id DESC LIMIT :limit) ORDER BY id ASC")
+    suspend fun getRecentMessages(limit: Int = 200): List<HubMessageCacheEntity>
+
+    @Query("SELECT MAX(id) FROM hub_messages_cache")
+    suspend fun getMaxMessageId(): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessage(msg: HubMessageCacheEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessages(msgs: List<HubMessageCacheEntity>)
+
+    @Query("DELETE FROM hub_messages_cache")
+    suspend fun clearMessages()
+
+    @Query("SELECT * FROM hub_kv_cache WHERE `key` = :key LIMIT 1")
+    suspend fun getKv(key: String): HubKvCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKv(item: HubKvCacheEntity)
+
+    @Query("DELETE FROM hub_kv_cache")
+    suspend fun clearKv()
+}
+
 @Dao
 interface PendingEntryDao {
     @Query("SELECT * FROM pending_entries WHERE status != 'SYNCED' ORDER BY createdAt DESC")
@@ -468,9 +521,11 @@ interface AiMemoryDao {
         UserMemorySnapshotEntity::class,
         AiSessionFactEntity::class,
         AiWikiPageEntity::class,
-        AiTurnTraceEntity::class
+        AiTurnTraceEntity::class,
+        HubMessageCacheEntity::class,
+        HubKvCacheEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -479,6 +534,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun syncedTxDao(): SyncedTxDao
     abstract fun snapshotCacheDao(): SnapshotCacheDao
     abstract fun aiMemoryDao(): AiMemoryDao
+    abstract fun hubCacheDao(): HubCacheDao
 
     companion object {
         @Volatile
@@ -662,6 +718,41 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hub_messages_cache` (
+                        `id` INTEGER NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `sourceLabel` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `toolsUsedJson` TEXT NOT NULL,
+                        `stepsJson` TEXT NOT NULL,
+                        `visualsJson` TEXT NOT NULL,
+                        `agyConversationId` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `readAt` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_hub_messages_cache_createdAt` ON `hub_messages_cache` (`createdAt`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hub_kv_cache` (
+                        `key` TEXT NOT NULL,
+                        `valueJson` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`key`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -669,7 +760,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "personal10k.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

@@ -131,6 +131,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.onAppForegrounded()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -263,6 +268,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val hubLiveSteps by vm.hubLiveSteps.collectAsState()
     val hubTurnStartMs by vm.hubTurnStartMs.collectAsState()
     val isHubSending by vm.isHubSending.collectAsState()
+    val hubConnectionState by vm.hubConnectionState.collectAsState()
     val isHubLoading by vm.isHubLoading.collectAsState()
     val hubHealth by vm.hubHealth.collectAsState()
     val hubMemorySnapshot by vm.hubMemorySnapshot.collectAsState()
@@ -461,6 +467,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         isOcringDoc = isHubOcringDoc,
                         isSending = isHubSending,
                         isLoading = isHubLoading,
+                        connectionState = hubConnectionState,
                         isRecordingVoice = isRecordingVoice,
                         isTranscribingVoice = isTranscribingVoice,
                         onAttachUris = vm::attachHubImages,
@@ -472,6 +479,9 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         onCancelVoice = vm::cancelVoiceRecording,
                         onSend = vm::sendBigJingjingMessage,
                         onStop = vm::stopBigJingjingGeneration,
+                        onRetryFailed = vm::retryFailedBigJingjingMessage,
+                        onDismissFailed = vm::dismissFailedBigJingjingMessage,
+                        onReconnectNow = { vm.refreshBigJingjing(silent = false) },
                         onNewTopic = vm::startNewBigJingjingTopic,
                         onSendTestPush = vm::sendBigJingjingTestPush,
                         onOpenUrl = { url ->

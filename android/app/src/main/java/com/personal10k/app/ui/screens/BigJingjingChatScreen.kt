@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,6 +111,7 @@ import androidx.core.content.FileProvider
 import com.personal10k.app.R
 import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.EncodedImage
+import com.personal10k.app.data.ai.HubConnectionState
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.data.ai.HubStepDto
@@ -139,6 +142,7 @@ fun BigJingjingChatScreen(
     isOcringDoc: Boolean,
     isSending: Boolean,
     isLoading: Boolean,
+    connectionState: HubConnectionState = HubConnectionState.ONLINE,
     isRecordingVoice: Boolean,
     isTranscribingVoice: Boolean,
     onAttachUris: (List<Uri>) -> Unit,
@@ -150,6 +154,9 @@ fun BigJingjingChatScreen(
     onCancelVoice: () -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    onRetryFailed: (Long) -> Unit = {},
+    onDismissFailed: (Long) -> Unit = {},
+    onReconnectNow: () -> Unit = {},
     onNewTopic: () -> Unit,
     onSendTestPush: () -> Unit,
     onOpenUrl: (String) -> Unit = {},
@@ -272,10 +279,30 @@ fun BigJingjingChatScreen(
     val floatBtnBg = if (palette.isDark) Color(0xFF1B2030).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.94f)
     val floatBtnShadow = if (palette.isDark) 0.dp else 5.dp
 
-    LaunchedEffect(messages.size, streamingText.length) {
-        val total = messages.size + if (isSending || streamingText.isNotBlank()) 1 else 0
-        if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+    var didInitialScroll by remember { mutableStateOf(false) }
+    val isNearBottom by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+    val totalListCount = messages.size + if (isSending || streamingText.isNotBlank()) 1 else 0
+
+    LaunchedEffect(totalListCount) {
+        if (totalListCount > 0 && !didInitialScroll) {
+            listState.scrollToItem(totalListCount - 1, 100_000)
+            didInitialScroll = true
+        }
+    }
+
+    LaunchedEffect(messages.size, streamingText.length, liveSteps.size) {
+        if (totalListCount > 0 && didInitialScroll && isNearBottom) {
+            listState.scrollToItem(totalListCount - 1, 100_000)
         }
     }
 
@@ -396,6 +423,8 @@ fun BigJingjingChatScreen(
                             cardBg = cardBg,
                             hairline = hairline,
                             onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
+                            onRetryFailed = onRetryFailed,
+                            onDismissFailed = onDismissFailed,
                             onOpenUrl = onOpenUrl
                         )
                     }
@@ -434,69 +463,117 @@ fun BigJingjingChatScreen(
             )
 
             // Borderless Floating Header: Back | Enlarged Big Jingjing Avatar (tap=full-screen hub, long-press=switch) | New Topic
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .align(Alignment.TopCenter)
+                    .align(Alignment.TopCenter),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .size(40.dp)
-                        .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
-                        .clip(CircleShape)
-                        .background(floatBtnBg)
-                        .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        tint = palette.ink,
-                        modifier = Modifier.size(20.dp)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(40.dp)
+                            .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
+                            .clip(CircleShape)
+                            .background(floatBtnBg)
+                            .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回",
+                            tint = palette.ink,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    BigJingjingPetAvatar(
+                        state = bigJingjingState,
+                        size = 74.dp,
+                        interactive = true,
+                        framed = true,
+                        showActiveRing = isSending,
+                        onTap = onOpenHubPage,
+                        onLongClick = onSwitchToLittle,
+                        modifier = Modifier.align(Alignment.Center)
                     )
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(40.dp)
+                            .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
+                            .clip(CircleShape)
+                            .background(floatBtnBg)
+                            .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
+                            .clickable(enabled = !isSending && !isLoading) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onNewTopic()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.accent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "新话题",
+                                tint = palette.ink2,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
 
-                BigJingjingPetAvatar(
-                    state = bigJingjingState,
-                    size = 74.dp,
-                    interactive = true,
-                    framed = true,
-                    showActiveRing = isSending,
-                    onTap = onOpenHubPage,
-                    onLongClick = onSwitchToLittle,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(40.dp)
-                        .shadow(floatBtnShadow, CircleShape, spotColor = Color.Black.copy(alpha = 0.14f))
-                        .clip(CircleShape)
-                        .background(floatBtnBg)
-                        .then(if (palette.isDark) Modifier.border(0.5.dp, hairline, CircleShape) else Modifier)
-                        .clickable(enabled = !isSending && !isLoading) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onNewTopic()
-                        },
-                    contentAlignment = Alignment.Center
+                // Minimal self-evident pill ONLY when offline or reconnecting (zero layout jump, zero clutter when online)
+                AnimatedVisibility(
+                    visible = connectionState != HubConnectionState.ONLINE,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180))
                 ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accent
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "新话题",
-                            tint = palette.ink2,
-                            modifier = Modifier.size(20.dp)
+                    val isOffline = connectionState == HubConnectionState.OFFLINE
+                    val pillColor = if (isOffline) Color(0xFFEA580C) else palette.accent
+                    Row(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(cardBg.copy(alpha = 0.95f))
+                            .border(0.6.dp, pillColor.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                            .clickable(enabled = isOffline) { onReconnectNow() }
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (!isOffline) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(10.dp),
+                                strokeWidth = 1.4.dp,
+                                color = pillColor
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(pillColor)
+                            )
+                        }
+                        Text(
+                            text = if (isOffline) "离线 · 本地缓存" else "重连云端…",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = pillColor
                         )
                     }
                 }
@@ -820,6 +897,8 @@ private fun HubMessageItem(
     cardBg: Color,
     hairline: Color,
     onCopy: () -> Unit,
+    onRetryFailed: (Long) -> Unit = {},
+    onDismissFailed: (Long) -> Unit = {},
     onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -972,12 +1051,29 @@ private fun HubMessageItem(
         }
 
         msg.role == "user" -> {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            val isSendingLocal = msg.kind == "sending_local"
+            val isFailedLocal = msg.kind == "failed_local"
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Box(
                     modifier = Modifier
                         .widthIn(max = 290.dp)
                         .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
-                        .background(userBubbleBg)
+                        .background(
+                            if (isFailedLocal) userBubbleBg.copy(alpha = 0.65f)
+                            else if (isSendingLocal) userBubbleBg.copy(alpha = 0.82f)
+                            else userBubbleBg
+                        )
+                        .then(
+                            if (isFailedLocal) Modifier.border(
+                                0.8.dp,
+                                palette.negative.copy(alpha = 0.45f),
+                                RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)
+                            ) else Modifier
+                        )
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Text(
@@ -986,6 +1082,61 @@ private fun HubMessageItem(
                         lineHeight = 22.sp,
                         color = palette.ink
                     )
+                }
+                if (isSendingLocal) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(10.dp),
+                            strokeWidth = 1.4.dp,
+                            color = palette.ink3
+                        )
+                        Text(
+                            text = msg.sourceLabel.ifBlank { "发送中…" },
+                            fontSize = 11.sp,
+                            color = palette.ink3
+                        )
+                    }
+                } else if (isFailedLocal) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.negative.copy(alpha = 0.12f))
+                                .clickable { onRetryFailed(msg.id) }
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "重试",
+                                tint = palette.negative,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "重试",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.negative
+                            )
+                        }
+                        Text(
+                            text = "删除",
+                            fontSize = 11.5.sp,
+                            color = palette.ink3,
+                            modifier = Modifier
+                                .clickable { onDismissFailed(msg.id) }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }

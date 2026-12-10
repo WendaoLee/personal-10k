@@ -3,6 +3,7 @@ package com.personal10k.app.data.ai
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -63,6 +64,29 @@ data class HubMessageDto(
     val agyConversationId: String = "",
     val createdAt: Long = 0L,
     val readAt: Long? = null
+)
+
+enum class HubConnectionState {
+    ONLINE,
+    RECONNECTING,
+    OFFLINE
+}
+
+data class HubActiveRunDto(
+    val active: Boolean = false,
+    val runId: String = "",
+    val userMsgId: Long = 0L,
+    val startedAt: Long = 0L,
+    val status: String = "",
+    val statusNote: String = "",
+    val text: String = "",
+    val steps: List<HubStepDto> = emptyList()
+)
+
+data class HubMessagesPageDto(
+    val latestId: Long = 0L,
+    val messages: List<HubMessageDto> = emptyList(),
+    val activeRun: HubActiveRunDto? = null
 )
 
 data class HubHealthDto(
@@ -221,7 +245,7 @@ class BigJingjingClient {
         deviceToken: String,
         sinceId: Long = 0L,
         limit: Int = 80
-    ): Pair<Long, List<HubMessageDto>> = withContext(Dispatchers.IO) {
+    ): HubMessagesPageDto = withContext(Dispatchers.IO) {
         val url = "${hubBase(serverUrl)}/api/messages?sinceId=$sinceId&limit=$limit"
         val req = Request.Builder()
             .url(url)
@@ -237,14 +261,17 @@ class BigJingjingClient {
             val arr = obj["messages"]?.jsonArray?.mapNotNull { el ->
                 runCatching { parseMessageDto(el.jsonObject) }.getOrNull()
             }.orEmpty()
-            latestId to arr
+            val activeRun = obj["activeRun"]?.let { el ->
+                runCatching { parseActiveRunDto(el.jsonObject) }.getOrNull()
+            }?.takeIf { it.active }
+            HubMessagesPageDto(latestId = latestId, messages = arr, activeRun = activeRun)
         }
     }
 
-    suspend fun fetchMemorySummary(
+    suspend fun fetchMemorySummaryRaw(
         serverUrl: String,
         deviceToken: String
-    ): HubMemorySnapshotDto = withContext(Dispatchers.IO) {
+    ): Pair<String, HubMemorySnapshotDto> = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url("${hubBase(serverUrl)}/api/memory")
             .header("Authorization", "Bearer $deviceToken")
@@ -253,97 +280,125 @@ class BigJingjingClient {
         apiClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            val obj = json.parseToJsonElement(raw).jsonObject
-            val coreObj = obj["coreMemory"]?.jsonObject
-            val sections = linkedMapOf<String, List<String>>()
-            coreObj?.forEach { (k, v) ->
-                val list = runCatching {
-                    v.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }.filter { it.isNotEmpty() }
-                }.getOrDefault(emptyList())
-                if (list.isNotEmpty()) sections[k] = list
-            }
-            val wikis = obj["wikiPages"]?.jsonArray?.mapNotNull { el ->
-                val o = el.jsonObject
-                HubWikiBriefDto(
-                    pageKey = o["page_key"]?.jsonPrimitive?.contentOrNull ?: o["pageKey"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
-                    type = o["type"]?.jsonPrimitive?.contentOrNull ?: "topic",
-                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
-                    summary = o["summary"]?.jsonPrimitive?.contentOrNull ?: "",
-                    body = o["body"]?.jsonPrimitive?.contentOrNull ?: "",
-                    updatedAt = o["updated_at"]?.jsonPrimitive?.longOrNull ?: o["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
-                )
-            }.orEmpty()
-            val facts = obj["facts"]?.jsonArray?.mapNotNull { el ->
-                val o = el.jsonObject
-                val txt = o["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (txt.isEmpty()) return@mapNotNull null
-                HubFactBriefDto(
-                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: txt.hashCode().toString(),
-                    date = o["date"]?.jsonPrimitive?.contentOrNull ?: o["fact_date"]?.jsonPrimitive?.contentOrNull ?: "",
-                    kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: o["fact_kind"]?.jsonPrimitive?.contentOrNull ?: "experience",
-                    text = txt
-                )
-            }.orEmpty()
-            val contexts = obj["recentContexts"]?.jsonArray?.mapNotNull { el ->
-                val o = el.jsonObject
-                val topic = o["topic"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val summary = o["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (topic.isEmpty() && summary.isEmpty()) return@mapNotNull null
-                HubContextBriefDto(
-                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: summary.hashCode().toString(),
-                    sourceDevice = o["sourceDevice"]?.jsonPrimitive?.contentOrNull ?: o["source_device"]?.jsonPrimitive?.contentOrNull ?: "",
-                    sourceAgent = o["sourceAgent"]?.jsonPrimitive?.contentOrNull ?: o["source_agent"]?.jsonPrimitive?.contentOrNull ?: "",
-                    domain = o["domain"]?.jsonPrimitive?.contentOrNull ?: "",
-                    topic = topic,
-                    summary = summary,
-                    createdAt = o["createdAt"]?.jsonPrimitive?.longOrNull ?: o["created_at"]?.jsonPrimitive?.longOrNull ?: 0L
-                )
-            }.orEmpty()
-            val reminders = obj["reminders"]?.jsonArray?.mapNotNull { el ->
-                val o = el.jsonObject
-                HubReminderBriefDto(
-                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
-                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "定时提醒",
-                    message = o["message"]?.jsonPrimitive?.contentOrNull ?: "",
-                    triggerAt = o["triggerAt"]?.jsonPrimitive?.longOrNull ?: o["trigger_at"]?.jsonPrimitive?.longOrNull ?: 0L,
-                    repeatRule = o["repeatRule"]?.jsonPrimitive?.contentOrNull ?: o["repeat_rule"]?.jsonPrimitive?.contentOrNull ?: ""
-                )
-            }.orEmpty()
-            val selfTasks = obj["selfTasks"]?.jsonArray?.mapNotNull { el ->
-                val o = el.jsonObject
-                HubSelfTaskDto(
-                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
-                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
-                    intent = o["intent"]?.jsonPrimitive?.contentOrNull ?: "",
-                    scheduleType = o["scheduleType"]?.jsonPrimitive?.contentOrNull ?: "daily",
-                    scheduleValue = o["scheduleValue"]?.jsonPrimitive?.contentOrNull ?: "",
-                    nextRunAt = o["nextRunAt"]?.jsonPrimitive?.longOrNull ?: 0L,
-                    lastRunAt = o["lastRunAt"]?.jsonPrimitive?.longOrNull ?: 0L,
-                    lastOutcome = o["lastOutcome"]?.jsonPrimitive?.contentOrNull ?: "",
-                    status = o["status"]?.jsonPrimitive?.contentOrNull ?: "active"
-                )
-            }.orEmpty()
-            val peersMap = linkedMapOf<String, HubPeerStateDto>()
-            obj["peers"]?.jsonObject?.forEach { (pk, pv) ->
-                val po = runCatching { pv.jsonObject }.getOrNull() ?: return@forEach
-                peersMap[pk] = HubPeerStateDto(
-                    online = po["online"]?.jsonPrimitive?.booleanOrNull == true,
-                    connections = po["connections"]?.jsonPrimitive?.intOrNull ?: 0,
-                    lastSeenAt = po["lastSeenAt"]?.jsonPrimitive?.longOrNull ?: 0L
-                )
-            }
-            HubMemorySnapshotDto(
-                sections = sections,
-                wikiPages = wikis,
-                facts = facts,
-                recentContexts = contexts,
-                reminders = reminders,
-                selfTasks = selfTasks,
-                peers = peersMap,
-                recentContextCount = contexts.size
-            )
+            raw to parseMemorySummaryJson(raw)
         }
     }
+
+    suspend fun fetchMemorySummary(
+        serverUrl: String,
+        deviceToken: String
+    ): HubMemorySnapshotDto = fetchMemorySummaryRaw(serverUrl, deviceToken).second
+
+    fun parseMemorySummaryJson(raw: String): HubMemorySnapshotDto {
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: return HubMemorySnapshotDto()
+        val coreObj = obj["coreMemory"]?.jsonObject
+        val sections = linkedMapOf<String, List<String>>()
+        coreObj?.forEach { (k, v) ->
+            val list = runCatching {
+                v.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }.filter { it.isNotEmpty() }
+            }.getOrDefault(emptyList())
+            if (list.isNotEmpty()) sections[k] = list
+        }
+        val wikis = obj["wikiPages"]?.jsonArray?.mapNotNull { el ->
+            val o = el.jsonObject
+            HubWikiBriefDto(
+                pageKey = o["page_key"]?.jsonPrimitive?.contentOrNull ?: o["pageKey"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                type = o["type"]?.jsonPrimitive?.contentOrNull ?: "topic",
+                title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                summary = o["summary"]?.jsonPrimitive?.contentOrNull ?: "",
+                body = o["body"]?.jsonPrimitive?.contentOrNull ?: "",
+                updatedAt = o["updated_at"]?.jsonPrimitive?.longOrNull ?: o["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            )
+        }.orEmpty()
+        val facts = obj["facts"]?.jsonArray?.mapNotNull { el ->
+            val o = el.jsonObject
+            val txt = o["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (txt.isEmpty()) return@mapNotNull null
+            HubFactBriefDto(
+                id = o["id"]?.jsonPrimitive?.contentOrNull ?: txt.hashCode().toString(),
+                date = o["date"]?.jsonPrimitive?.contentOrNull ?: o["fact_date"]?.jsonPrimitive?.contentOrNull ?: "",
+                kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: o["fact_kind"]?.jsonPrimitive?.contentOrNull ?: "experience",
+                text = txt
+            )
+        }.orEmpty()
+        val contexts = obj["recentContexts"]?.jsonArray?.mapNotNull { el ->
+            val o = el.jsonObject
+            val topic = o["topic"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val summary = o["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (topic.isEmpty() && summary.isEmpty()) return@mapNotNull null
+            HubContextBriefDto(
+                id = o["id"]?.jsonPrimitive?.contentOrNull ?: summary.hashCode().toString(),
+                sourceDevice = o["sourceDevice"]?.jsonPrimitive?.contentOrNull ?: o["source_device"]?.jsonPrimitive?.contentOrNull ?: "",
+                sourceAgent = o["sourceAgent"]?.jsonPrimitive?.contentOrNull ?: o["source_agent"]?.jsonPrimitive?.contentOrNull ?: "",
+                domain = o["domain"]?.jsonPrimitive?.contentOrNull ?: "",
+                topic = topic,
+                summary = summary,
+                createdAt = o["createdAt"]?.jsonPrimitive?.longOrNull ?: o["created_at"]?.jsonPrimitive?.longOrNull ?: 0L
+            )
+        }.orEmpty()
+        val reminders = obj["reminders"]?.jsonArray?.mapNotNull { el ->
+            val o = el.jsonObject
+            HubReminderBriefDto(
+                id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                title = o["title"]?.jsonPrimitive?.contentOrNull ?: "定时提醒",
+                message = o["message"]?.jsonPrimitive?.contentOrNull ?: "",
+                triggerAt = o["triggerAt"]?.jsonPrimitive?.longOrNull ?: o["trigger_at"]?.jsonPrimitive?.longOrNull ?: 0L,
+                repeatRule = o["repeatRule"]?.jsonPrimitive?.contentOrNull ?: o["repeat_rule"]?.jsonPrimitive?.contentOrNull ?: ""
+            )
+        }.orEmpty()
+        val selfTasks = obj["selfTasks"]?.jsonArray?.mapNotNull { el ->
+            val o = el.jsonObject
+            HubSelfTaskDto(
+                id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                intent = o["intent"]?.jsonPrimitive?.contentOrNull ?: "",
+                scheduleType = o["scheduleType"]?.jsonPrimitive?.contentOrNull ?: "daily",
+                scheduleValue = o["scheduleValue"]?.jsonPrimitive?.contentOrNull ?: "",
+                nextRunAt = o["nextRunAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                lastRunAt = o["lastRunAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                lastOutcome = o["lastOutcome"]?.jsonPrimitive?.contentOrNull ?: "",
+                status = o["status"]?.jsonPrimitive?.contentOrNull ?: "active"
+            )
+        }.orEmpty()
+        val peersMap = linkedMapOf<String, HubPeerStateDto>()
+        obj["peers"]?.jsonObject?.forEach { (pk, pv) ->
+            val po = runCatching { pv.jsonObject }.getOrNull() ?: return@forEach
+            peersMap[pk] = HubPeerStateDto(
+                online = po["online"]?.jsonPrimitive?.booleanOrNull == true,
+                connections = po["connections"]?.jsonPrimitive?.intOrNull ?: 0,
+                lastSeenAt = po["lastSeenAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            )
+        }
+        return HubMemorySnapshotDto(
+            sections = sections,
+            wikiPages = wikis,
+            facts = facts,
+            recentContexts = contexts,
+            reminders = reminders,
+            selfTasks = selfTasks,
+            peers = peersMap,
+            recentContextCount = contexts.size
+        )
+    }
+
+    suspend fun stopActiveChat(serverUrl: String, deviceToken: String): Boolean = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/chat/stop")
+            .header("Authorization", "Bearer $deviceToken")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        runCatching {
+            apiClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    fun encodeToolsList(tools: List<String>): String = runCatching { json.encodeToString(tools) }.getOrDefault("[]")
+    fun decodeToolsList(raw: String): List<String> = runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    fun encodeStepsList(steps: List<HubStepDto>): String = runCatching { json.encodeToString(steps) }.getOrDefault("[]")
+    fun decodeStepsList(raw: String): List<HubStepDto> = runCatching { json.decodeFromString<List<HubStepDto>>(raw) }.getOrDefault(emptyList())
+    fun encodeVisualsList(visuals: List<HubVisualCardDto>): String = runCatching { json.encodeToString(visuals) }.getOrDefault("[]")
+    fun decodeVisualsList(raw: String): List<HubVisualCardDto> = runCatching { json.decodeFromString<List<HubVisualCardDto>>(raw) }.getOrDefault(emptyList())
 
     suspend fun startNewTopic(serverUrl: String, deviceToken: String) = withContext(Dispatchers.IO) {
         val req = Request.Builder()
@@ -581,18 +636,26 @@ class BigJingjingClient {
         serverUrl: String,
         deviceToken: String,
         text: String,
+        clientReqId: String = "",
         images: List<EncodedImage> = emptyList(),
         documents: List<AttachedDocument> = emptyList(),
+        onCallCreated: (Call) -> Unit = {},
         onUserSaved: (HubMessageDto) -> Unit,
         onDelta: (String) -> Unit,
         onTool: (String) -> Unit,
         onStep: (HubStepDto) -> Unit = {},
+        onActiveRunConflict: (HubActiveRunDto) -> Unit = {},
         onDone: (HubMessageDto?, String?) -> Unit,
+        onDisconnected: (String) -> Unit = {},
         onError: (String) -> Unit
     ): Call {
         val payload = buildString {
             append("{\"text\":")
             append(quoteJson(text))
+            if (clientReqId.isNotBlank()) {
+                append(",\"clientReqId\":")
+                append(quoteJson(clientReqId))
+            }
             if (images.isNotEmpty()) {
                 append(",\"images\":[")
                 images.forEachIndexed { idx, img ->
@@ -626,18 +689,42 @@ class BigJingjingClient {
             .post(payload.toRequestBody(jsonMedia))
             .build()
         val call = sseClient.newCall(req)
+        onCallCreated(call)
         try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val errBody = resp.body?.string().orEmpty()
-                    val msg = runCatching {
-                        json.parseToJsonElement(errBody).jsonObject["error"]?.jsonPrimitive?.contentOrNull
-                    }.getOrNull() ?: "HTTP ${resp.code}"
+                    val parsedErr = runCatching { json.parseToJsonElement(errBody).jsonObject }.getOrNull()
+                    if (resp.code == 429) {
+                        val activeRun = parsedErr?.get("activeRun")?.let {
+                            runCatching { parseActiveRunDto(it.jsonObject) }.getOrNull()
+                        }
+                        if (activeRun != null && activeRun.active) {
+                            onActiveRunConflict(activeRun)
+                            return call
+                        }
+                    }
+                    val msg = parsedErr?.get("error")?.jsonPrimitive?.contentOrNull ?: "HTTP ${resp.code}"
                     onError(msg)
                     return call
                 }
+                val contentType = resp.header("Content-Type").orEmpty()
+                if (contentType.contains("application/json", ignoreCase = true)) {
+                    // Deduplicated clientReqId JSON response
+                    val raw = resp.body?.string().orEmpty()
+                    val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val activeRun = parsed?.get("activeRun")?.let {
+                        runCatching { parseActiveRunDto(it.jsonObject) }.getOrNull()
+                    }
+                    if (activeRun != null && activeRun.active) {
+                        onActiveRunConflict(activeRun)
+                    } else {
+                        onDisconnected("duplicate_reconcile")
+                    }
+                    return call
+                }
                 val stream = resp.body?.byteStream() ?: run {
-                    onError("云端响应为空")
+                    onDisconnected("empty_stream")
                     return call
                 }
                 var finished = false
@@ -673,17 +760,21 @@ class BigJingjingClient {
                         }
                         "error" -> {
                             finished = true
-                            onError(el["message"]?.jsonPrimitive?.contentOrNull ?: "云端执行失败")
+                            val errMsg = el["error"]?.jsonPrimitive?.contentOrNull
+                                ?: el["message"]?.jsonPrimitive?.contentOrNull
+                                ?: "云端执行失败"
+                            onError(errMsg)
                         }
                     }
                 }
                 if (!finished && !call.isCanceled()) {
-                    onDone(null, null)
+                    // Premature EOF without explicit `done` -> network dropped while cloud keeps running
+                    onDisconnected("stream_eof")
                 }
             }
         } catch (e: Exception) {
             if (!call.isCanceled()) {
-                onError(e.message ?: "连接云端大鲸鲸失败")
+                onDisconnected(e.message ?: "network_drop")
             }
         }
         return call
@@ -691,6 +782,7 @@ class BigJingjingClient {
 
     /**
      * Blocking SSE listener for /hub/api/events (call inside Dispatchers.IO loop).
+     * Receives new persisted messages, peer queries, AND live cloud `activeRun` progress/recovery.
      */
     fun listenEvents(
         serverUrl: String,
@@ -700,6 +792,10 @@ class BigJingjingClient {
         onConnected: () -> Unit = {},
         onMessage: (HubMessageDto) -> Unit,
         onPeerQuery: (HubPeerQueryEvent) -> Unit = {},
+        onRunState: (HubActiveRunDto) -> Unit = {},
+        onRunDelta: (runId: String, accumulatedText: String) -> Unit = { _, _ -> },
+        onRunStep: (runId: String, step: HubStepDto, statusNote: String) -> Unit = { _, _, _ -> },
+        onRunDone: (runId: String, status: String, message: HubMessageDto?, error: String?) -> Unit = { _, _, _, _ -> },
         onCallCreated: (Call) -> Unit = {}
     ) {
         val peerParam = if (peerTag.isNotBlank()) "&peer=$peerTag" else ""
@@ -718,24 +814,54 @@ class BigJingjingClient {
             val stream = resp.body?.byteStream() ?: return
             onConnected()
             readSseStream(stream) { eventName, data ->
-                if (eventName == "message") {
-                    val dto = runCatching {
-                        parseMessageDto(json.parseToJsonElement(data).jsonObject)
-                    }.getOrNull()
-                    if (dto != null) onMessage(dto)
-                } else if (eventName == "peer_query") {
-                    val ev = runCatching {
-                        val o = json.parseToJsonElement(data).jsonObject
-                        HubPeerQueryEvent(
-                            reqId = o["reqId"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null,
-                            peerId = o["peerId"]?.jsonPrimitive?.contentOrNull ?: "little_jingjing",
-                            from = o["from"]?.jsonPrimitive?.contentOrNull ?: "大鲸鲸",
-                            topic = o["topic"]?.jsonPrimitive?.contentOrNull ?: "",
-                            question = o["question"]?.jsonPrimitive?.contentOrNull ?: "",
-                            context = o["context"]?.jsonPrimitive?.contentOrNull ?: ""
-                        )
-                    }.getOrNull()
-                    if (ev != null && ev.question.isNotBlank()) onPeerQuery(ev)
+                when (eventName) {
+                    "message" -> {
+                        val dto = runCatching {
+                            parseMessageDto(json.parseToJsonElement(data).jsonObject)
+                        }.getOrNull()
+                        if (dto != null) onMessage(dto)
+                    }
+                    "peer_query" -> {
+                        val ev = runCatching {
+                            val o = json.parseToJsonElement(data).jsonObject
+                            HubPeerQueryEvent(
+                                reqId = o["reqId"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null,
+                                peerId = o["peerId"]?.jsonPrimitive?.contentOrNull ?: "little_jingjing",
+                                from = o["from"]?.jsonPrimitive?.contentOrNull ?: "大鲸鲸",
+                                topic = o["topic"]?.jsonPrimitive?.contentOrNull ?: "",
+                                question = o["question"]?.jsonPrimitive?.contentOrNull ?: "",
+                                context = o["context"]?.jsonPrimitive?.contentOrNull ?: ""
+                            )
+                        }.getOrNull()
+                        if (ev != null && ev.question.isNotBlank()) onPeerQuery(ev)
+                    }
+                    "run_state" -> {
+                        val run = runCatching {
+                            parseActiveRunDto(json.parseToJsonElement(data).jsonObject)
+                        }.getOrNull()
+                        if (run != null) onRunState(run)
+                    }
+                    "run_delta" -> {
+                        val o = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
+                        val rid = o["runId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val acc = o["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (acc.isNotEmpty()) onRunDelta(rid, acc)
+                    }
+                    "run_step" -> {
+                        val o = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
+                        val rid = o["runId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val note = o["statusNote"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val step = o["step"]?.jsonObject?.let { parseStepDto(it) }
+                        if (step != null && step.label.isNotBlank()) onRunStep(rid, step, note)
+                    }
+                    "run_done" -> {
+                        val o = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
+                        val rid = o["runId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val st = o["status"]?.jsonPrimitive?.contentOrNull ?: "done"
+                        val msg = o["message"]?.jsonObject?.let { parseMessageDto(it) }
+                        val err = o["error"]?.jsonPrimitive?.contentOrNull
+                        onRunDone(rid, st, msg, err)
+                    }
                 }
             }
         }
@@ -781,6 +907,22 @@ class BigJingjingClient {
             status = o["status"]?.jsonPrimitive?.contentOrNull ?: "done",
             durationSec = o["durationSec"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: "tool"
+        )
+    }
+
+    private fun parseActiveRunDto(o: JsonObject): HubActiveRunDto {
+        val steps = o["steps"]?.jsonArray?.mapNotNull { el ->
+            runCatching { parseStepDto(el.jsonObject) }.getOrNull()
+        }?.filter { it.label.isNotBlank() }.orEmpty()
+        return HubActiveRunDto(
+            active = o["active"]?.jsonPrimitive?.booleanOrNull == true,
+            runId = o["runId"]?.jsonPrimitive?.contentOrNull ?: "",
+            userMsgId = o["userMsgId"]?.jsonPrimitive?.longOrNull ?: 0L,
+            startedAt = o["startedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+            status = o["status"]?.jsonPrimitive?.contentOrNull ?: "",
+            statusNote = o["statusNote"]?.jsonPrimitive?.contentOrNull ?: "",
+            text = o["text"]?.jsonPrimitive?.contentOrNull ?: "",
+            steps = steps
         )
     }
 
