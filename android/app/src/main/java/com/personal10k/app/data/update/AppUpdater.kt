@@ -2,9 +2,10 @@ package com.personal10k.app.data.update
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.net.Uri
+import android.text.Html
 import androidx.core.content.FileProvider
 import com.personal10k.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,17 @@ private data class GitHubReleaseDto(
     val assets: List<GitHubAssetDto> = emptyList()
 )
 
+@Serializable
+private data class GitHubWebLatestDto(
+    @SerialName("tag_name") val tagName: String = ""
+)
+
+private data class AtomReleaseMeta(
+    val title: String,
+    val updated: String,
+    val notes: String
+)
+
 data class AppReleaseInfo(
     val versionName: String,
     val title: String,
@@ -57,40 +69,190 @@ class AppUpdater {
         .followRedirects(true)
         .build()
 
+    /**
+     * Checks latest GitHub Release without hitting `api.github.com`'s strict 60 req/hr per-IP
+     * unauthenticated rate limit (which frequently returns HTTP 403 on shared VPN/proxy IPs).
+     * Primary path uses `github.com` web endpoints (`/releases/latest` + `/releases.atom` + asset HEAD);
+     * falls back to REST API only if the release uses a non-standard APK asset filename.
+     */
     suspend fun checkLatestRelease(currentVersion: String = BuildConfig.VERSION_NAME): AppReleaseInfo =
         withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url(LATEST_RELEASE_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "Personal10K-Android/$currentVersion")
-                .get()
-                .build()
+            val webErr = runCatching {
+                checkLatestReleaseViaWeb(currentVersion)
+            }.fold(
+                onSuccess = { info -> if (info != null) return@withContext info else null },
+                onFailure = { it }
+            )
 
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("GitHub 检查更新失败 (HTTP ${resp.code})")
-                }
-                val text = resp.body?.string().orEmpty()
-                val dto = json.decodeFromString<GitHubReleaseDto>(text)
-                val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-                    ?: throw IllegalStateException("最新版本尚未上传 APK 安装包")
-                val shaAsset = dto.assets.firstOrNull { it.name.endsWith(".sha256", ignoreCase = true) }
-                val remoteVer = dto.tagName.trim().removePrefix("v").removePrefix("V")
-
-                AppReleaseInfo(
-                    versionName = remoteVer,
-                    title = dto.name.ifBlank { "v$remoteVer" },
-                    notes = dto.body.trim(),
-                    htmlUrl = dto.htmlUrl,
-                    publishedAt = dto.publishedAt,
-                    apkName = apkAsset.name,
-                    apkUrl = apkAsset.downloadUrl,
-                    apkSizeBytes = apkAsset.size,
-                    sha256Url = shaAsset?.downloadUrl,
-                    isNewer = compareSemVer(remoteVer, currentVersion) > 0
-                )
+            try {
+                checkLatestReleaseViaApi(currentVersion)
+            } catch (apiErr: Exception) {
+                throw IllegalStateException(apiErr.message ?: webErr?.message ?: "GitHub 检查更新失败")
             }
         }
+
+    private fun checkLatestReleaseViaWeb(currentVersion: String): AppReleaseInfo? {
+        val ua = "Personal10K-Android/$currentVersion"
+        val latestReq = Request.Builder()
+            .url(LATEST_RELEASE_WEB)
+            .header("Accept", "application/json")
+            .header("User-Agent", ua)
+            .get()
+            .build()
+
+        val tagName = client.newCall(latestReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("GitHub 检查更新失败 (HTTP ${resp.code})")
+            }
+            val finalPath = resp.request.url.encodedPath
+            val fromRedirect = Regex("/releases/tag/([^/?#]+)").find(finalPath)?.groupValues?.getOrNull(1)
+            val body = resp.body?.string().orEmpty().trim()
+            val fromJson = if (body.startsWith("{")) {
+                runCatching { json.decodeFromString<GitHubWebLatestDto>(body).tagName.trim() }.getOrNull()
+            } else null
+            (fromJson?.takeIf { it.isNotBlank() } ?: fromRedirect?.takeIf { it.isNotBlank() })
+                ?: throw IllegalStateException("未解析到最新版本号")
+        }
+
+        val remoteVer = tagName.trim().removePrefix("v").removePrefix("V")
+        val apkName = "personal-10k-v$remoteVer.apk"
+        val apkUrl = "$REPO_WEB_BASE/releases/download/$tagName/$apkName"
+        val sha256Url = "$REPO_WEB_BASE/releases/download/$tagName/$apkName.sha256"
+        val htmlUrl = "$REPO_WEB_BASE/releases/tag/$tagName"
+
+        val apkSizeBytes = probeContentLength(apkUrl, ua) ?: return null
+        val meta = runCatching { fetchAtomReleaseMeta(tagName, ua) }.getOrNull()
+
+        return AppReleaseInfo(
+            versionName = remoteVer,
+            title = meta?.title?.takeIf { it.isNotBlank() } ?: "个人财报 10-K v$remoteVer",
+            notes = meta?.notes.orEmpty(),
+            htmlUrl = htmlUrl,
+            publishedAt = meta?.updated.orEmpty(),
+            apkName = apkName,
+            apkUrl = apkUrl,
+            apkSizeBytes = apkSizeBytes,
+            sha256Url = sha256Url,
+            isNewer = compareSemVer(remoteVer, currentVersion) > 0
+        )
+    }
+
+    /** Returns APK byte size on HTTP 2xx, or null if asset does not exist (404). */
+    private fun probeContentLength(url: String, ua: String): Long? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", ua)
+            .head()
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            when {
+                resp.isSuccessful -> resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                resp.code == 404 -> null
+                else -> 0L
+            }
+        }
+    }
+
+    private fun fetchAtomReleaseMeta(tagName: String, ua: String): AtomReleaseMeta? {
+        val req = Request.Builder()
+            .url(RELEASES_ATOM_WEB)
+            .header("Accept", "application/atom+xml, application/xml, text/xml")
+            .header("User-Agent", ua)
+            .get()
+            .build()
+        val xml = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string().orEmpty()
+        }
+        val entryRegex = Regex("<entry>([\\s\\S]*?)</entry>")
+        val tagToken = "/releases/tag/$tagName"
+        val idToken = "/$tagName</id>"
+        val matchedEntry = entryRegex.findAll(xml)
+            .map { it.groupValues[1] }
+            .firstOrNull { it.contains(tagToken) || it.contains(idToken) }
+            ?: return null
+
+        val rawTitle = extractXmlTag(matchedEntry, "title")
+        val rawUpdated = extractXmlTag(matchedEntry, "updated")
+        val rawContent = extractXmlTag(matchedEntry, "content")
+
+        val title = decodeXmlEntities(rawTitle).trim()
+        val notesHtml = decodeXmlEntities(rawContent)
+        val notes = htmlReleaseNotesToPlainText(notesHtml)
+        return AtomReleaseMeta(title = title, updated = rawUpdated.trim(), notes = notes)
+    }
+
+    private fun extractXmlTag(block: String, tag: String): String {
+        val m = Regex("<$tag(?:\\s[^>]*)?>([\\s\\S]*?)</$tag>").find(block)
+        return m?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun decodeXmlEntities(raw: String): String {
+        return raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+    }
+
+    private fun htmlReleaseNotesToPlainText(html: String): String {
+        if (html.isBlank()) return ""
+        val preformatted = html
+            .replace(Regex("</?ul[^>]*>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<li[^>]*>\\s*(?:<p[^>]*>)?", RegexOption.IGNORE_CASE), "<br>• ")
+            .replace(Regex("</p>\\s*</li>", RegexOption.IGNORE_CASE), "<br>")
+            .replace(Regex("</li>", RegexOption.IGNORE_CASE), "<br>")
+            .replace(Regex("<h[1-6][^>]*>", RegexOption.IGNORE_CASE), "<br>")
+            .replace(Regex("</h[1-6]>", RegexOption.IGNORE_CASE), "<br>")
+        val plain = Html.fromHtml(preformatted, Html.FROM_HTML_MODE_COMPACT).toString()
+        return plain
+            .lines()
+            .map { it.trim() }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun checkLatestReleaseViaApi(currentVersion: String): AppReleaseInfo {
+        val req = Request.Builder()
+            .url(LATEST_RELEASE_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Personal10K-Android/$currentVersion")
+            .get()
+            .build()
+
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val hint = if (resp.code == 403 || resp.code == 429) {
+                    "GitHub API 请求受限 (HTTP ${resp.code})，请稍后重试或切换网络节点"
+                } else {
+                    "GitHub 检查更新失败 (HTTP ${resp.code})"
+                }
+                throw IllegalStateException(hint)
+            }
+            val text = resp.body?.string().orEmpty()
+            val dto = json.decodeFromString<GitHubReleaseDto>(text)
+            val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                ?: throw IllegalStateException("最新版本尚未上传 APK 安装包")
+            val shaAsset = dto.assets.firstOrNull { it.name.endsWith(".sha256", ignoreCase = true) }
+            val remoteVer = dto.tagName.trim().removePrefix("v").removePrefix("V")
+
+            AppReleaseInfo(
+                versionName = remoteVer,
+                title = dto.name.ifBlank { "v$remoteVer" },
+                notes = dto.body.trim(),
+                htmlUrl = dto.htmlUrl,
+                publishedAt = dto.publishedAt,
+                apkName = apkAsset.name,
+                apkUrl = apkAsset.downloadUrl,
+                apkSizeBytes = apkAsset.size,
+                sha256Url = shaAsset?.downloadUrl,
+                isNewer = compareSemVer(remoteVer, currentVersion) > 0
+            )
+        }
+    }
 
     suspend fun downloadAndVerifyApk(
         context: Context,
@@ -193,6 +355,9 @@ class AppUpdater {
     }
 
     companion object {
+        private const val REPO_WEB_BASE = "https://github.com/WendaoLee/personal-10k"
+        private const val LATEST_RELEASE_WEB = "$REPO_WEB_BASE/releases/latest"
+        private const val RELEASES_ATOM_WEB = "$REPO_WEB_BASE/releases.atom"
         private const val LATEST_RELEASE_API =
             "https://api.github.com/repos/WendaoLee/personal-10k/releases/latest"
 
