@@ -114,6 +114,7 @@ import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.HubConnectionState
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
+import com.personal10k.app.data.ai.HubQueuedItemDto
 import com.personal10k.app.data.ai.HubStepDto
 import com.personal10k.app.data.ai.HubVisualCardDto
 import com.personal10k.app.ui.components.BigJingjingPetAvatar
@@ -143,6 +144,7 @@ fun BigJingjingChatScreen(
     isSending: Boolean,
     isLoading: Boolean,
     connectionState: HubConnectionState = HubConnectionState.ONLINE,
+    queuedItems: List<HubQueuedItemDto> = emptyList(),
     isRecordingVoice: Boolean,
     isTranscribingVoice: Boolean,
     onAttachUris: (List<Uri>) -> Unit,
@@ -154,6 +156,8 @@ fun BigJingjingChatScreen(
     onCancelVoice: () -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    onCancelQueued: (String) -> Unit = {},
+    onInterruptQueued: (String) -> Unit = {},
     onRetryFailed: (Long) -> Unit = {},
     onDismissFailed: (Long) -> Unit = {},
     onReconnectNow: () -> Unit = {},
@@ -607,6 +611,69 @@ fun BigJingjingChatScreen(
                 .padding(top = 6.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Antigravity-style compact queued interjection bar (visible ONLY when queued items exist)
+            if (queuedItems.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cardBg)
+                        .border(0.6.dp, palette.accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    queuedItems.forEach { q ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                            )
+                            Text(
+                                text = q.text.replace("\n", " "),
+                                fontSize = 12.5.sp,
+                                color = palette.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!q.id.startsWith("local_")) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.accentSoft)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onInterruptQueued(q.id)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (isSending) "立刻" else "发送",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "撤回插队",
+                                tint = palette.ink3,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onCancelQueued(q.id) }
+                            )
+                        }
+                    }
+                }
+            }
+
             if (pendingImages.isNotEmpty() || pendingDocs.isNotEmpty() || isOcringDoc) {
                 Row(
                     modifier = Modifier
@@ -699,7 +766,7 @@ fun BigJingjingChatScreen(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = !isSending && !isRecordingVoice) { showAttachSheet = true },
+                        .clickable(enabled = !isRecordingVoice) { showAttachSheet = true },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -749,7 +816,7 @@ fun BigJingjingChatScreen(
                             .pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
-                                    if (latestIsSending || latestIsTranscribing) return@awaitEachGesture
+                                    if (latestIsTranscribing) return@awaitEachGesture
                                     val startY = down.position.y
                                     var cancelled = false
                                     isCancellingVoice = false
@@ -792,7 +859,7 @@ fun BigJingjingChatScreen(
                     ) {
                         if (inputText.isEmpty()) {
                             Text(
-                                text = "问大鲸鲸…",
+                                text = if (isSending) "插队补充给大鲸鲸…" else "问大鲸鲸…",
                                 color = palette.ink3,
                                 fontSize = 15.sp
                             )
@@ -813,34 +880,41 @@ fun BigJingjingChatScreen(
                 }
 
                 val hasContent = inputText.isNotBlank() || pendingImages.isNotEmpty() || pendingDocs.isNotEmpty()
-                val canSend = hasContent && !isSending && !isOcringDoc && !isTranscribingVoice
-                if (!isVoiceMode || isSending || hasContent) {
+                val canSend = hasContent && !isOcringDoc && !isTranscribingVoice
+                if (isSending) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (canSend) 32.dp else 36.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) softFill else palette.ink)
+                            .clickable { onStop() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "停止",
+                            tint = if (canSend) palette.ink2 else Color.White,
+                            modifier = Modifier.size(if (canSend) 16.dp else 18.dp)
+                        )
+                    }
+                }
+                if ((!isVoiceMode || hasContent) && (!isSending || canSend)) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(
-                                when {
-                                    isSending -> palette.ink
-                                    canSend -> palette.accent
-                                    else -> palette.well
-                                }
-                            )
-                            .clickable(enabled = isSending || canSend) {
-                                if (isSending) {
-                                    onStop()
-                                } else {
-                                    val text = inputText.trim()
-                                    inputText = ""
-                                    onSend(text)
-                                }
+                            .background(if (canSend) palette.accent else palette.well)
+                            .clickable(enabled = canSend) {
+                                val text = inputText.trim()
+                                inputText = ""
+                                onSend(text)
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (isSending) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-                            contentDescription = if (isSending) "停止" else "发送",
-                            tint = if (isSending || canSend) Color.White else palette.ink3,
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = if (isSending) "插队发送" else "发送",
+                            tint = if (canSend) Color.White else palette.ink3,
                             modifier = Modifier.size(18.dp)
                         )
                     }

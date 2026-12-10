@@ -83,10 +83,19 @@ data class HubActiveRunDto(
     val steps: List<HubStepDto> = emptyList()
 )
 
+data class HubQueuedItemDto(
+    val id: String = "",
+    val text: String = "",
+    val imageCount: Int = 0,
+    val docCount: Int = 0,
+    val createdAt: Long = 0L
+)
+
 data class HubMessagesPageDto(
     val latestId: Long = 0L,
     val messages: List<HubMessageDto> = emptyList(),
-    val activeRun: HubActiveRunDto? = null
+    val activeRun: HubActiveRunDto? = null,
+    val queued: List<HubQueuedItemDto> = emptyList()
 )
 
 data class HubHealthDto(
@@ -264,7 +273,8 @@ class BigJingjingClient {
             val activeRun = obj["activeRun"]?.let { el ->
                 runCatching { parseActiveRunDto(el.jsonObject) }.getOrNull()
             }?.takeIf { it.active }
-            HubMessagesPageDto(latestId = latestId, messages = arr, activeRun = activeRun)
+            val queued = parseQueuedList(obj["queued"]?.let { runCatching { it.jsonArray }.getOrNull() })
+            HubMessagesPageDto(latestId = latestId, messages = arr, activeRun = activeRun, queued = queued)
         }
     }
 
@@ -382,15 +392,98 @@ class BigJingjingClient {
         )
     }
 
-    suspend fun stopActiveChat(serverUrl: String, deviceToken: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun stopActiveChat(serverUrl: String, deviceToken: String, clearQueue: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val body = if (clearQueue) "{\"clearQueue\":true}" else "{}"
         val req = Request.Builder()
             .url("${hubBase(serverUrl)}/api/chat/stop")
             .header("Authorization", "Bearer $deviceToken")
-            .post("{}".toRequestBody(jsonMedia))
+            .post(body.toRequestBody(jsonMedia))
             .build()
         runCatching {
             apiClient.newCall(req).execute().use { resp -> resp.isSuccessful }
         }.getOrDefault(false)
+    }
+
+    /**
+     * Enqueue a follow-up interjection message while Big Jingjing is busy.
+     * Even if the active turn finishes milliseconds before this request lands (causing the server
+     * to immediately start streaming a new turn), the server runs turns independently of HTTP
+     * lifecycle so closing the stream hands live updates cleanly to `/api/events`.
+     */
+    suspend fun enqueueChatMessage(
+        serverUrl: String,
+        deviceToken: String,
+        text: String,
+        clientReqId: String,
+        images: List<EncodedImage> = emptyList(),
+        documents: List<AttachedDocument> = emptyList()
+    ): Pair<Boolean, List<HubQueuedItemDto>> = withContext(Dispatchers.IO) {
+        val payload = buildChatPayloadJson(text, clientReqId, images, documents)
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/chat")
+            .header("Authorization", "Bearer $deviceToken")
+            .header("Accept", "application/json, text/event-stream")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val ct = resp.header("Content-Type").orEmpty()
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty()
+                val msg = runCatching {
+                    json.parseToJsonElement(errBody).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull() ?: "HTTP ${resp.code}"
+                throw IllegalStateException(msg)
+            }
+            if (ct.contains("application/json", ignoreCase = true)) {
+                val raw = resp.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                val list = parseQueuedList(
+                    (obj?.get("queuedList") ?: obj?.get("queued"))?.let { runCatching { it.jsonArray }.getOrNull() }
+                )
+                true to list
+            } else {
+                // Server was just idle and started running immediately! Cloud keeps running via /api/events.
+                false to emptyList()
+            }
+        }
+    }
+
+    suspend fun cancelQueuedChat(
+        serverUrl: String,
+        deviceToken: String,
+        queueId: String
+    ): List<HubQueuedItemDto> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/chat/queue/$queueId")
+            .header("Authorization", "Bearer $deviceToken")
+            .delete()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            parseQueuedList(obj?.get("queued")?.let { runCatching { it.jsonArray }.getOrNull() })
+        }
+    }
+
+    suspend fun interruptWithQueuedChat(
+        serverUrl: String,
+        deviceToken: String,
+        queueId: String
+    ): Pair<HubActiveRunDto?, List<HubQueuedItemDto>> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/chat/queue/$queueId/interrupt")
+            .header("Authorization", "Bearer $deviceToken")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            val run = obj?.get("activeRun")?.let { runCatching { parseActiveRunDto(it.jsonObject) }.getOrNull() }
+            val list = parseQueuedList(obj?.get("queued")?.let { runCatching { it.jsonArray }.getOrNull() })
+            run to list
+        }
     }
 
     fun encodeToolsList(tools: List<String>): String = runCatching { json.encodeToString(tools) }.getOrDefault("[]")
@@ -632,6 +725,45 @@ class BigJingjingClient {
      * Streams live chat turn with cloud Big Jingjing (unmodified official agy CLI on server),
      * supporting optional images and extracted documents.
      */
+    private fun buildChatPayloadJson(
+        text: String,
+        clientReqId: String,
+        images: List<EncodedImage>,
+        documents: List<AttachedDocument>
+    ): String = buildString {
+        append("{\"text\":")
+        append(quoteJson(text))
+        if (clientReqId.isNotBlank()) {
+            append(",\"clientReqId\":")
+            append(quoteJson(clientReqId))
+        }
+        if (images.isNotEmpty()) {
+            append(",\"images\":[")
+            images.forEachIndexed { idx, img ->
+                if (idx > 0) append(',')
+                append("{\"dataUrl\":")
+                append(quoteJson(img.dataUrl))
+                append(",\"mimeType\":\"image/jpeg\",\"name\":")
+                append(quoteJson("photo_${idx + 1}.jpg"))
+                append('}')
+            }
+            append(']')
+        }
+        if (documents.isNotEmpty()) {
+            append(",\"documents\":[")
+            documents.forEachIndexed { idx, doc ->
+                if (idx > 0) append(',')
+                append("{\"fileName\":")
+                append(quoteJson(doc.fileName))
+                append(",\"text\":")
+                append(quoteJson(doc.extractedText))
+                append('}')
+            }
+            append(']')
+        }
+        append('}')
+    }
+
     fun streamChat(
         serverUrl: String,
         deviceToken: String,
@@ -644,44 +776,13 @@ class BigJingjingClient {
         onDelta: (String) -> Unit,
         onTool: (String) -> Unit,
         onStep: (HubStepDto) -> Unit = {},
+        onQueued: (List<HubQueuedItemDto>) -> Unit = {},
         onActiveRunConflict: (HubActiveRunDto) -> Unit = {},
         onDone: (HubMessageDto?, String?) -> Unit,
         onDisconnected: (String) -> Unit = {},
         onError: (String) -> Unit
     ): Call {
-        val payload = buildString {
-            append("{\"text\":")
-            append(quoteJson(text))
-            if (clientReqId.isNotBlank()) {
-                append(",\"clientReqId\":")
-                append(quoteJson(clientReqId))
-            }
-            if (images.isNotEmpty()) {
-                append(",\"images\":[")
-                images.forEachIndexed { idx, img ->
-                    if (idx > 0) append(',')
-                    append("{\"dataUrl\":")
-                    append(quoteJson(img.dataUrl))
-                    append(",\"mimeType\":\"image/jpeg\",\"name\":")
-                    append(quoteJson("photo_${idx + 1}.jpg"))
-                    append('}')
-                }
-                append(']')
-            }
-            if (documents.isNotEmpty()) {
-                append(",\"documents\":[")
-                documents.forEachIndexed { idx, doc ->
-                    if (idx > 0) append(',')
-                    append("{\"fileName\":")
-                    append(quoteJson(doc.fileName))
-                    append(",\"text\":")
-                    append(quoteJson(doc.extractedText))
-                    append('}')
-                }
-                append(']')
-            }
-            append('}')
-        }
+        val payload = buildChatPayloadJson(text, clientReqId, images, documents)
         val req = Request.Builder()
             .url("${hubBase(serverUrl)}/api/chat")
             .header("Authorization", "Bearer $deviceToken")
@@ -710,13 +811,20 @@ class BigJingjingClient {
                 }
                 val contentType = resp.header("Content-Type").orEmpty()
                 if (contentType.contains("application/json", ignoreCase = true)) {
-                    // Deduplicated clientReqId JSON response
+                    // Queued while busy OR deduplicated clientReqId JSON response
                     val raw = resp.body?.string().orEmpty()
                     val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val isQueued = parsed?.get("queued")?.jsonPrimitive?.booleanOrNull == true
                     val activeRun = parsed?.get("activeRun")?.let {
                         runCatching { parseActiveRunDto(it.jsonObject) }.getOrNull()
                     }
-                    if (activeRun != null && activeRun.active) {
+                    if (isQueued) {
+                        val list = parseQueuedList(
+                            (parsed?.get("queuedList") ?: parsed?.get("queued"))?.let { runCatching { it.jsonArray }.getOrNull() }
+                        )
+                        onQueued(list)
+                        if (activeRun != null && activeRun.active) onActiveRunConflict(activeRun)
+                    } else if (activeRun != null && activeRun.active) {
                         onActiveRunConflict(activeRun)
                     } else {
                         onDisconnected("duplicate_reconcile")
@@ -796,6 +904,7 @@ class BigJingjingClient {
         onRunDelta: (runId: String, accumulatedText: String) -> Unit = { _, _ -> },
         onRunStep: (runId: String, step: HubStepDto, statusNote: String) -> Unit = { _, _, _ -> },
         onRunDone: (runId: String, status: String, message: HubMessageDto?, error: String?) -> Unit = { _, _, _, _ -> },
+        onQueueUpdated: (List<HubQueuedItemDto>) -> Unit = {},
         onCallCreated: (Call) -> Unit = {}
     ) {
         val peerParam = if (peerTag.isNotBlank()) "&peer=$peerTag" else ""
@@ -862,6 +971,11 @@ class BigJingjingClient {
                         val err = o["error"]?.jsonPrimitive?.contentOrNull
                         onRunDone(rid, st, msg, err)
                     }
+                    "queue_updated" -> {
+                        val o = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
+                        val list = parseQueuedList(o["queued"]?.let { runCatching { it.jsonArray }.getOrNull() })
+                        onQueueUpdated(list)
+                    }
                 }
             }
         }
@@ -908,6 +1022,23 @@ class BigJingjingClient {
             durationSec = o["durationSec"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: "tool"
         )
+    }
+
+    private fun parseQueuedList(arr: kotlinx.serialization.json.JsonArray?): List<HubQueuedItemDto> {
+        if (arr == null) return emptyList()
+        return arr.mapNotNull { el ->
+            val o = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val id = o["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val text = o["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (id.isBlank() && text.isBlank()) return@mapNotNull null
+            HubQueuedItemDto(
+                id = id,
+                text = text,
+                imageCount = o["imageCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                docCount = o["docCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                createdAt = o["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            )
+        }
     }
 
     private fun parseActiveRunDto(o: JsonObject): HubActiveRunDto {

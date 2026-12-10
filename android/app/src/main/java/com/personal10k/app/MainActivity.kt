@@ -269,6 +269,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val hubTurnStartMs by vm.hubTurnStartMs.collectAsState()
     val isHubSending by vm.isHubSending.collectAsState()
     val hubConnectionState by vm.hubConnectionState.collectAsState()
+    val hubQueuedItems by vm.hubQueuedItems.collectAsState()
     val isHubLoading by vm.isHubLoading.collectAsState()
     val hubHealth by vm.hubHealth.collectAsState()
     val hubMemorySnapshot by vm.hubMemorySnapshot.collectAsState()
@@ -468,6 +469,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         isSending = isHubSending,
                         isLoading = isHubLoading,
                         connectionState = hubConnectionState,
+                        queuedItems = hubQueuedItems,
                         isRecordingVoice = isRecordingVoice,
                         isTranscribingVoice = isTranscribingVoice,
                         onAttachUris = vm::attachHubImages,
@@ -479,6 +481,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         onCancelVoice = vm::cancelVoiceRecording,
                         onSend = vm::sendBigJingjingMessage,
                         onStop = vm::stopBigJingjingGeneration,
+                        onCancelQueued = vm::cancelQueuedBigJingjingMessage,
+                        onInterruptQueued = vm::interruptWithQueuedBigJingjingMessage,
                         onRetryFailed = vm::retryFailedBigJingjingMessage,
                         onDismissFailed = vm::dismissFailedBigJingjingMessage,
                         onReconnectNow = { vm.refreshBigJingjing(silent = false) },

@@ -24,6 +24,7 @@ import com.personal10k.app.data.ai.HubConnectionState
 import com.personal10k.app.data.ai.HubHealthDto
 import com.personal10k.app.data.ai.HubMemorySnapshotDto
 import com.personal10k.app.data.ai.HubMessageDto
+import com.personal10k.app.data.ai.HubQueuedItemDto
 import com.personal10k.app.data.ai.HubStepDto
 import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.data.ai.HubPeerQueryEvent
@@ -275,6 +276,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hubConnectionState = MutableStateFlow(HubConnectionState.ONLINE)
     val hubConnectionState: StateFlow<HubConnectionState> = _hubConnectionState.asStateFlow()
+
+    private val _hubQueuedItems = MutableStateFlow<List<HubQueuedItemDto>>(emptyList())
+    val hubQueuedItems: StateFlow<List<HubQueuedItemDto>> = _hubQueuedItems.asStateFlow()
 
     private val _isHubLoading = MutableStateFlow(false)
     val isHubLoading: StateFlow<Boolean> = _isHubLoading.asStateFlow()
@@ -805,6 +809,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _lastSyncTime.value = null
             _hubMessages.value = emptyList()
             _hubMemorySnapshot.value = null
+            _hubQueuedItems.value = emptyList()
             _hubUnreadCount.value = 0
             pendingHubSends.clear()
             withContext(Dispatchers.IO) {
@@ -2031,6 +2036,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (page.messages.isNotEmpty()) {
                     mergeHubMessages(page.messages)
                 }
+                _hubQueuedItems.value = page.queued
                 reconcileActiveRun(page.activeRun ?: HubActiveRunDto(active = false))
                 val latestId = page.latestId
                 val lastNotified = creds.getHubLastNotifiedId()
@@ -2126,6 +2132,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         },
                         onRunDone = { runId, status, msg, err ->
                             applyCloudRunDone(runId, status, msg, err)
+                        },
+                        onQueueUpdated = { queued ->
+                            _hubQueuedItems.value = queued
                         },
                         onCallCreated = { hubSseCall = it }
                     )
@@ -2503,12 +2512,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val text = rawText.trim()
         val images = _hubPendingImages.value
         val docs = _hubPendingDocs.value
-        if ((text.isEmpty() && images.isEmpty() && docs.isEmpty()) || _isHubSending.value) return
+        if (text.isEmpty() && images.isEmpty() && docs.isEmpty()) return
         _hubPendingImages.value = emptyList()
         _hubPendingDocs.value = emptyList()
         val now = System.currentTimeMillis()
         val localId = -now
         val clientReqId = UUID.randomUUID().toString()
+        if (_isHubSending.value) {
+            enqueueBigJingjingMessage(
+                text = text,
+                clientReqId = clientReqId,
+                images = images,
+                docs = docs
+            )
+            return
+        }
         dispatchBigJingjingSend(
             PendingHubSend(
                 localId = localId,
@@ -2519,6 +2537,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 userSavedOnServer = false
             )
         )
+    }
+
+    private fun enqueueBigJingjingMessage(
+        text: String,
+        clientReqId: String,
+        images: List<EncodedImage>,
+        docs: List<AttachedDocument>
+    ) {
+        val paired = _credentials.value ?: return
+        val displayParts = buildList {
+            if (images.isNotEmpty()) add("[附带 ${images.size} 张图片]")
+            if (docs.isNotEmpty()) add("[附带文档：${docs.joinToString("、") { it.fileName }}]")
+        }
+        val effectiveText = text.ifBlank {
+            if (images.isNotEmpty()) "请查看我发来的图片" else "请查看我发来的文档"
+        }
+        val preview = if (displayParts.isNotEmpty()) "${displayParts.joinToString(" ")} $effectiveText" else effectiveText
+        val tempId = "local_${System.currentTimeMillis()}"
+        val optimistic = HubQueuedItemDto(
+            id = tempId,
+            text = preview,
+            imageCount = images.size,
+            docCount = docs.size,
+            createdAt = System.currentTimeMillis()
+        )
+        _hubQueuedItems.value = _hubQueuedItems.value + optimistic
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val (wasQueued, serverList) = hubClient.enqueueChatMessage(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    text = text,
+                    clientReqId = clientReqId,
+                    images = images,
+                    documents = docs
+                )
+                if (wasQueued) {
+                    _hubQueuedItems.value = serverList
+                } else {
+                    // Server turned idle right before our POST arrived and started running immediately
+                    _hubQueuedItems.value = _hubQueuedItems.value.filterNot { it.id == tempId }
+                    refreshBigJingjing(silent = true)
+                }
+            } catch (e: Exception) {
+                _hubQueuedItems.value = _hubQueuedItems.value.filterNot { it.id == tempId }
+                _banner.value = UiBanner("插队发送失败：${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun cancelQueuedBigJingjingMessage(queueId: String) {
+        if (queueId.isBlank()) return
+        if (queueId.startsWith("local_")) {
+            _hubQueuedItems.value = _hubQueuedItems.value.filterNot { it.id == queueId }
+            return
+        }
+        val paired = _credentials.value ?: return
+        _hubQueuedItems.value = _hubQueuedItems.value.filterNot { it.id == queueId }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val updated = hubClient.cancelQueuedChat(paired.serverUrl, paired.deviceToken, queueId)
+                _hubQueuedItems.value = updated
+            }
+        }
+    }
+
+    fun interruptWithQueuedBigJingjingMessage(queueId: String) {
+        if (queueId.isBlank() || queueId.startsWith("local_")) return
+        val paired = _credentials.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                runCatching { hubChatCall?.cancel() }
+                hubChatJob?.cancel()
+                hubChatStreamDetached = true
+                val (run, remaining) = hubClient.interruptWithQueuedChat(paired.serverUrl, paired.deviceToken, queueId)
+                _hubQueuedItems.value = remaining
+                if (run != null && run.active) {
+                    _hubStreamingText.value = ""
+                    _hubLiveSteps.value = emptyList()
+                    reconcileActiveRun(run)
+                }
+            } catch (e: Exception) {
+                _banner.value = UiBanner("立即插队失败：${e.message}", isError = true)
+            }
+        }
     }
 
     fun retryFailedBigJingjingMessage(localId: Long) {
@@ -2592,6 +2696,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     onStep = { step ->
                         applyCloudRunStep(activeCloudRunId, step, "")
+                    },
+                    onQueued = { queuedList ->
+                        confirmedSaved = true
+                        pendingHubSends.remove(pending.localId)
+                        _hubMessages.value = _hubMessages.value.filterNot { it.id == pending.localId }
+                        _hubQueuedItems.value = queuedList
                     },
                     onActiveRunConflict = { activeRun ->
                         confirmedSaved = true
