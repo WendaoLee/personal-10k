@@ -184,6 +184,35 @@ data class AiWikiPageEntity(
     val dirty: Boolean = true
 )
 
+@Entity(
+    tableName = "ai_turn_traces",
+    indices = [
+        Index(value = ["sessionId", "createdAt"]),
+        Index(value = ["assistantMsgId"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class AiTurnTraceEntity(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val assistantMsgId: String,
+    val userPromptPreview: String = "",
+    val modelUsed: String = "",
+    val rounds: Int = 1,
+    val toolCallsJson: String = "[]",
+    val proposedCount: Int = 0,
+    val acceptedCount: Int = 0,
+    val rejectedDraftsJson: String = "[]",
+    val renderedDraftCount: Int = -1,
+    val renderStatus: String = "no_drafts", // no_drafts | pending_render | rendered | committed | error
+    val renderNote: String = "",
+    val errorMessage: String = "",
+    val durationMs: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val dirty: Boolean = true
+)
+
 @Dao
 interface PendingEntryDao {
     @Query("SELECT * FROM pending_entries WHERE status != 'SYNCED' ORDER BY createdAt DESC")
@@ -390,6 +419,40 @@ interface AiMemoryDao {
 
     @Query("UPDATE ai_wiki_pages SET dirty = 0 WHERE pageKey IN (:keys)")
     suspend fun markWikiPagesClean(keys: List<String>)
+
+    // ===== Turn execution traces & client render receipts (Room v6) =====
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrace(trace: AiTurnTraceEntity)
+
+    @Query("SELECT * FROM ai_turn_traces WHERE id = :id LIMIT 1")
+    suspend fun getTrace(id: String): AiTurnTraceEntity?
+
+    @Query("SELECT * FROM ai_turn_traces WHERE assistantMsgId = :msgId LIMIT 1")
+    suspend fun getTraceByMessageId(msgId: String): AiTurnTraceEntity?
+
+    @Query("SELECT * FROM ai_turn_traces WHERE sessionId = :sessionId ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getTracesForSession(sessionId: String, limit: Int): List<AiTurnTraceEntity>
+
+    @Query("SELECT * FROM ai_turn_traces ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentTraces(limit: Int): List<AiTurnTraceEntity>
+
+    @Query("SELECT * FROM ai_turn_traces WHERE dirty = 1 ORDER BY updatedAt ASC LIMIT 200")
+    suspend fun getDirtyTraces(): List<AiTurnTraceEntity>
+
+    @Query("UPDATE ai_turn_traces SET dirty = 0 WHERE id IN (:ids)")
+    suspend fun markTracesClean(ids: List<String>)
+
+    @Query(
+        "UPDATE ai_turn_traces SET renderedDraftCount = :renderedCount, renderStatus = :renderStatus, renderNote = :renderNote, updatedAt = :updatedAt, dirty = 1 WHERE assistantMsgId = :msgId"
+    )
+    suspend fun updateTraceRenderReceipt(
+        msgId: String,
+        renderedCount: Int,
+        renderStatus: String,
+        renderNote: String,
+        updatedAt: Long
+    )
 }
 
 @Database(
@@ -404,9 +467,10 @@ interface AiMemoryDao {
         UserMemoryStateEntity::class,
         UserMemorySnapshotEntity::class,
         AiSessionFactEntity::class,
-        AiWikiPageEntity::class
+        AiWikiPageEntity::class,
+        AiTurnTraceEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -565,6 +629,39 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_turn_traces` (
+                        `id` TEXT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `assistantMsgId` TEXT NOT NULL,
+                        `userPromptPreview` TEXT NOT NULL,
+                        `modelUsed` TEXT NOT NULL,
+                        `rounds` INTEGER NOT NULL,
+                        `toolCallsJson` TEXT NOT NULL,
+                        `proposedCount` INTEGER NOT NULL,
+                        `acceptedCount` INTEGER NOT NULL,
+                        `rejectedDraftsJson` TEXT NOT NULL,
+                        `renderedDraftCount` INTEGER NOT NULL,
+                        `renderStatus` TEXT NOT NULL,
+                        `renderNote` TEXT NOT NULL,
+                        `errorMessage` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `dirty` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_turn_traces_sessionId_createdAt` ON `ai_turn_traces` (`sessionId`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_turn_traces_assistantMsgId` ON `ai_turn_traces` (`assistantMsgId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_turn_traces_updatedAt` ON `ai_turn_traces` (`updatedAt`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -572,7 +669,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "personal10k.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

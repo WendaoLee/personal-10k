@@ -82,12 +82,65 @@ data class AiChatMessage(
     val isError: Boolean = false
 )
 
+data class AiToolCallTrace(
+    val round: Int,
+    val name: String,
+    val argsPreview: String,
+    val ok: Boolean,
+    val resultPreview: String,
+    val durationMs: Long
+)
+
+data class AiRejectedDraft(
+    val index: Int,
+    val reason: String,
+    val rawPreview: String
+)
+
+data class AiTurnTraceDraft(
+    val modelUsed: String,
+    val rounds: Int,
+    val toolCalls: List<AiToolCallTrace>,
+    val proposedCount: Int,
+    val acceptedCount: Int,
+    val rejectedDrafts: List<AiRejectedDraft>,
+    val durationMs: Long
+) {
+    fun toolCallsToJson(): String {
+        val arr = JSONArray()
+        for (tc in toolCalls) {
+            arr.put(JSONObject().apply {
+                put("round", tc.round)
+                put("name", tc.name)
+                put("argsPreview", tc.argsPreview)
+                put("ok", tc.ok)
+                put("resultPreview", tc.resultPreview)
+                put("durationMs", tc.durationMs)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun rejectedToJson(): String {
+        val arr = JSONArray()
+        for (r in rejectedDrafts) {
+            arr.put(JSONObject().apply {
+                put("index", r.index)
+                put("reason", r.reason)
+                put("rawPreview", r.rawPreview)
+            })
+        }
+        return arr.toString()
+    }
+}
+
 data class AiChatResult(
     val replyText: String,
     val reasoningText: String?,
     val modelUsed: String,
     val drafts: List<AiDraftEntry>,
-    val citations: List<AiCitation>
+    val citations: List<AiCitation>,
+    val trace: AiTurnTraceDraft
 )
 
 data class DistilledFactDraft(
@@ -430,10 +483,7 @@ class DeepSeekClient {
                 if (msg.role == "user" && msg.documentNames.isNotEmpty()) {
                     append("[附带文档: ${msg.documentNames.joinToString(", ")}] ")
                 }
-                append(msg.text)
-                if (msg.role == "assistant" && msg.drafts.isNotEmpty()) {
-                    append("\n[已提取 ${msg.drafts.size} 条记账草稿]")
-                }
+                append(msg.text.replace(Regex("""\n?\[已提取\s*\d+\s*条记账草稿\]"""), ""))
             }.trim()
             if (textBody.isNotEmpty()) {
                 messages.put(JSONObject().apply {
@@ -495,7 +545,12 @@ class DeepSeekClient {
             })
         }
 
+        val turnStartedAt = System.currentTimeMillis()
         val proposedDrafts = mutableListOf<AiDraftEntry>()
+        val toolTraces = mutableListOf<AiToolCallTrace>()
+        val rejectedDrafts = mutableListOf<AiRejectedDraft>()
+        var proposedRawCount = 0
+        var roundsExecuted = 0
         val allReasoning = StringBuilder()
         val allCitations = LinkedHashMap<String, AiCitation>()
         var finalContent = ""
@@ -509,6 +564,7 @@ class DeepSeekClient {
         val url = "${normalizeBase(config.baseUrl)}/chat/completions"
 
         for (round in 0 until 8) {
+            roundsExecuted = round + 1
             val statusLabel = when {
                 round == 0 && hasImages -> "正在识别截图..."
                 round == 0 && useThinking -> "正在深度思考..."
@@ -579,11 +635,13 @@ class DeepSeekClient {
                     "ask_big_jingjing" -> "正在与大鲸鲸沟通..."
                     "report_to_big_jingjing" -> "正在向大鲸鲸汇报..."
                     "get_personal_memo" -> "正在查阅个人备忘录..."
+                    "read_chat_trace" -> "正在核查运行 Trace..."
                     "propose_entries" -> "正在生成入账预览..."
                     else -> "正在处理..."
                 }
                 onProgress(allReasoning.toString(), roundContent, toolStatus)
 
+                val toolStart = System.currentTimeMillis()
                 val toolResult = executeLocalTool(
                     name = fnName,
                     args = args,
@@ -600,7 +658,24 @@ class DeepSeekClient {
                     onReportToBigJingjing = onReportToBigJingjing,
                     onReadPersonalMemo = onReadPersonalMemo,
                     outDrafts = proposedDrafts,
+                    outRejectedDrafts = rejectedDrafts,
+                    onProposedRawCount = { proposedRawCount += it },
                     outCitations = allCitations
+                )
+                val toolDur = (System.currentTimeMillis() - toolStart).coerceAtLeast(0L)
+                val toolOk = runCatching {
+                    val ro = JSONObject(toolResult)
+                    if (ro.has("ok")) ro.optBoolean("ok", true) else !ro.has("error")
+                }.getOrDefault(true)
+                toolTraces.add(
+                    AiToolCallTrace(
+                        round = round + 1,
+                        name = fnName,
+                        argsPreview = argsRaw.replace(Regex("\\s+"), " ").trim().take(400),
+                        ok = toolOk,
+                        resultPreview = toolResult.replace(Regex("\\s+"), " ").trim().take(500),
+                        durationMs = toolDur
+                    )
                 )
                 messages.put(JSONObject().apply {
                     put("role", "tool")
@@ -610,6 +685,8 @@ class DeepSeekClient {
             }
         }
 
+        finalContent = finalContent.replace(Regex("""\n?\[已提取\s*\d+\s*条记账草稿\]"""), "").trim()
+
         if (proposedDrafts.isEmpty() && finalContent.contains("\"entries\"")) {
             extractFallbackDraftsFromText(finalContent, snapshot, accounts, syncedTxs, unsynced, proposedDrafts)
         }
@@ -618,12 +695,22 @@ class DeepSeekClient {
             finalContent = "已识别并整理出 ${proposedDrafts.size} 笔记账草稿，请核对下方卡片后确认入账。"
         }
 
+        val totalDur = (System.currentTimeMillis() - turnStartedAt).coerceAtLeast(0L)
         AiChatResult(
             replyText = finalContent.ifBlank { "已完成处理。" },
             reasoningText = allReasoning.toString().takeIf { it.isNotBlank() },
             modelUsed = model,
             drafts = proposedDrafts.toList(),
-            citations = allCitations.values.toList()
+            citations = allCitations.values.toList(),
+            trace = AiTurnTraceDraft(
+                modelUsed = model,
+                rounds = roundsExecuted.coerceAtLeast(1),
+                toolCalls = toolTraces.toList(),
+                proposedCount = proposedRawCount,
+                acceptedCount = proposedDrafts.size,
+                rejectedDrafts = rejectedDrafts.toList(),
+                durationMs = totalDur
+            )
         )
     }
 
@@ -983,8 +1070,9 @@ $transcript
 - 当工具列表中包含 web_search / read_url（联网搜索开启）且问题涉及实时行情、最新利率、税法政策、新闻资讯、商品价格或用户发来的链接时，务必先调用 web_search 或 read_url 查证后再作答，不要凭旧记忆猜测。
 - 你有一位在云端 24x7 运行的姐姐「大鲸鲸」，她负责统筹用户在电脑/飞书等其他终端的进展、维护跨端长期认知与云端定时提醒。当用户问起电脑/飞书进度、要设定云端定时提醒、想听听姐姐的看法或明确让你找大鲸鲸商量时，直接调用 ask_big_jingjing 与她对话；当你完成重要财务复盘、发现异常开支风险或用户让你把某件事同步给大鲸鲸时，调用 report_to_big_jingjing 向她汇报。
 - 当用户问起自己的个人备忘录、临时待办或项目待办清单时，可调用 get_personal_memo 直接查阅同步的个人备忘录。
-- 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。
-- 调用 propose_entries 后，客户端会在你的回复下方自动渲染「待确认入账」卡片。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
+- 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。严禁不调用工具而在纯文本里伪造「已提取草稿」「卡片已推送」等字样。
+- 调用 propose_entries 后，客户端会在你的回复下方自动渲染「待确认入账」卡片并回写渲染回执。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
+- 你拥有只读自查工具 read_chat_trace：当用户反馈「卡片没出来」「工具好像没调」或你需要核查自己前几轮真实的工具调用链、草稿校验过滤原因与客户端卡片实际渲染回执时，直接调用 read_chat_trace 拿真实证据，不要凭记忆或纯文本猜测。
 - 面向用户的正文回复一律使用中文交易类型（支出、收入、转账、还债等）和中文账户名，严禁直接露出 transfer、expense、Assets:... 等内部英文代码。
 - 金额一律用数字（除 mtm_stock/mtm_ins 外均为正数）；未写年份时按当前年份推断。
 
@@ -1191,6 +1279,26 @@ $staticAccounts$memBlock$carryBlock
             ))
         }
         put(toolDef(
+            name = "read_chat_trace",
+            desc = "只读自查你自己的完整对话运行 Trace 记录（包含每轮实际发出的工具调用列表、参数与回执、propose_entries 校验通过与过滤原因、以及客户端 UI 卡片真实渲染状态）。排查卡片未显示或核对工具调用链时调用。",
+            props = JSONObject().apply {
+                put("scope", JSONObject().apply {
+                    put("type", "string")
+                    put("enum", JSONArray(listOf("current_session", "all_sessions")))
+                    put("description", "查询范围：current_session=当前会话（默认），all_sessions=跨会话最近轮次")
+                })
+                put("limit", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "返回最近轮次数（1~20，默认 6）")
+                })
+                put("messageId", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "可选：精确查询指定 assistantMsgId 的运行 Trace")
+                })
+            },
+            required = emptyList()
+        ))
+        put(toolDef(
             name = "propose_entries",
             desc = "向用户提交 1 笔或多笔结构化记账草稿卡片，由用户核对后一键确认入账",
             props = JSONObject().apply {
@@ -1250,6 +1358,8 @@ $staticAccounts$memBlock$carryBlock
         onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)?,
         onReadPersonalMemo: (suspend (query: String, scope: String) -> String)?,
         outDrafts: MutableList<AiDraftEntry>,
+        outRejectedDrafts: MutableList<AiRejectedDraft>,
+        onProposedRawCount: (Int) -> Unit,
         outCitations: LinkedHashMap<String, AiCitation>
     ): String {
         return when (name) {
@@ -1529,14 +1639,47 @@ $staticAccounts$memBlock$carryBlock
                     }.toString()
                 }
             }
+            "read_chat_trace" -> {
+                val store = memoryStore ?: return """{"ok":false,"error":"本地存储未初始化"}"""
+                val scope = args.optString("scope", "current_session").trim().ifBlank { "current_session" }
+                val limit = args.optInt("limit", 6).coerceIn(1, 20)
+                val msgId = args.optString("messageId").trim()
+                store.readChatTracesJson(
+                    currentSessionId = currentSessionId,
+                    scope = scope,
+                    messageId = msgId,
+                    limit = limit
+                )
+            }
             "propose_entries" -> {
                 val arr = args.optJSONArray("entries") ?: JSONArray()
-                val added = parseAndValidateDrafts(arr, snapshot, accounts, syncedTxs, unsynced)
+                onProposedRawCount(arr.length())
+                val roundRejected = mutableListOf<AiRejectedDraft>()
+                val added = parseAndValidateDrafts(arr, snapshot, accounts, syncedTxs, unsynced, roundRejected)
                 outDrafts.addAll(added)
+                outRejectedDrafts.addAll(roundRejected)
+                val rejArr = JSONArray()
+                for (r in roundRejected) {
+                    rejArr.put(JSONObject().apply {
+                        put("index", r.index)
+                        put("reason", r.reason)
+                    })
+                }
                 JSONObject().apply {
-                    put("ok", true)
+                    put("ok", added.isNotEmpty())
+                    put("submittedCount", arr.length())
                     put("acceptedCount", added.size)
-                    put("message", "已向界面展示 ${added.size} 条待确认草稿，请简洁回复用户并提醒核对。")
+                    put("rejectedCount", roundRejected.size)
+                    if (roundRejected.isNotEmpty()) put("rejectedReasons", rejArr)
+                    put(
+                        "message",
+                        when {
+                            arr.length() == 0 -> "entries 数组为空，未生成草稿卡片，请补充具体交易条目。"
+                            added.isEmpty() -> "提交的 ${arr.length()} 条草稿全部未通过校验（详见 rejectedReasons），客户端不会渲染卡片，请修正参数后重试或如实说明。"
+                            roundRejected.isNotEmpty() -> "已接收 ${added.size}/${arr.length()} 条待确认草稿，另有 ${roundRejected.size} 条被过滤（见 rejectedReasons），请简洁回复并核对。"
+                            else -> "已接收 ${added.size} 条待确认草稿等待客户端渲染，请简洁回复用户并提醒核对。"
+                        }
+                    )
                 }.toString()
             }
             else -> """{"error":"未知工具: $name"}"""
@@ -1732,7 +1875,8 @@ $staticAccounts$memBlock$carryBlock
         snapshot: MobileSnapshotDto?,
         accounts: List<AccountCacheEntity>,
         syncedTxs: List<SyncedTxEntity>,
-        unsynced: List<PendingEntryEntity>
+        unsynced: List<PendingEntryEntity>,
+        outRejected: MutableList<AiRejectedDraft>? = null
     ): List<AiDraftEntry> {
         val validAccs = accounts.map { it.account }.toSet()
         val closedThrough = snapshot?.closedThrough
@@ -1745,7 +1889,11 @@ $staticAccounts$memBlock$carryBlock
 
         val out = mutableListOf<AiDraftEntry>()
         for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
+            val o = arr.optJSONObject(i)
+            if (o == null) {
+                outRejected?.add(AiRejectedDraft(i, "条目不是有效的 JSON 对象", arr.opt(i)?.toString()?.take(120).orEmpty()))
+                continue
+            }
             val rawDate = o.optString("date").trim()
             val date = if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(rawDate)) rawDate else today
             val type = o.optString("type").trim().ifBlank { "expense" }
@@ -1782,7 +1930,16 @@ $staticAccounts$memBlock$carryBlock
             } else {
                 o.optDouble("amount", 0.0)
             }
-            if (rawAmt.isNaN() || abs(rawAmt) < 0.01) continue
+            if (rawAmt.isNaN() || abs(rawAmt) < 0.01) {
+                outRejected?.add(
+                    AiRejectedDraft(
+                        index = i,
+                        reason = "金额无效或为 0 (amount=${o.opt("amount")}, targetMarketValue=${o.opt("targetMarketValue")})",
+                        rawPreview = o.toString().take(160)
+                    )
+                )
+                continue
+            }
             val amount = if (type in setOf("mtm_stock", "mtm_ins")) rawAmt else abs(rawAmt)
 
             val payee = o.optString("payee").trim()

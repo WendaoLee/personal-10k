@@ -32,6 +32,7 @@ import com.personal10k.app.data.ai.WavVoiceRecorder
 import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.AiSessionEntity
 import com.personal10k.app.data.local.AiSessionFactEntity
+import com.personal10k.app.data.local.AiTurnTraceEntity
 import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.AppDatabase
 import com.personal10k.app.data.local.PendingEntryEntity
@@ -1577,6 +1578,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isStreaming = false
                     )
                 }
+                val traceNow = System.currentTimeMillis()
+                val initialRenderStatus = if (res.drafts.isEmpty()) "no_drafts" else "pending_render"
+                val initialRenderNote = if (res.drafts.isEmpty()) {
+                    if (res.trace.proposedCount > 0) "提交了 ${res.trace.proposedCount} 笔草稿但全部被校验过滤，无卡片渲染"
+                    else "本轮未提交记账草稿"
+                } else {
+                    "已生成 ${res.drafts.size} 笔草稿，等待客户端 UI 组合渲染回执"
+                }
+                aiMemory.saveTurnTrace(
+                    AiTurnTraceEntity(
+                        id = assistantMsgId,
+                        sessionId = currentSid,
+                        assistantMsgId = assistantMsgId,
+                        userPromptPreview = text.replace(Regex("\\s+"), " ").trim().take(160),
+                        modelUsed = res.trace.modelUsed,
+                        rounds = res.trace.rounds,
+                        toolCallsJson = res.trace.toolCallsToJson(),
+                        proposedCount = res.trace.proposedCount,
+                        acceptedCount = res.trace.acceptedCount,
+                        rejectedDraftsJson = res.trace.rejectedToJson(),
+                        renderedDraftCount = if (res.drafts.isEmpty()) 0 else -1,
+                        renderStatus = initialRenderStatus,
+                        renderNote = initialRenderNote,
+                        errorMessage = "",
+                        durationMs = res.trace.durationMs,
+                        createdAt = traceNow,
+                        updatedAt = traceNow,
+                        dirty = true
+                    )
+                )
                 if (res.drafts.isEmpty()) {
                     _aiCelebrateNonce.value += 1
                 }
@@ -1590,19 +1621,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (e: Exception) {
+                val errText = e.message ?: "请求 DeepSeek 失败，请检查网络或 API Key"
                 _aiMessages.value = _aiMessages.value.map { m ->
                     if (m.id != assistantMsgId) m
                     else m.copy(
-                        text = e.message ?: "请求 DeepSeek 失败，请检查网络或 API Key",
+                        text = errText,
                         statusNote = null,
                         isStreaming = false,
                         isError = true
+                    )
+                }
+                val errNow = System.currentTimeMillis()
+                runCatching {
+                    aiMemory.saveTurnTrace(
+                        AiTurnTraceEntity(
+                            id = assistantMsgId,
+                            sessionId = currentSid,
+                            assistantMsgId = assistantMsgId,
+                            userPromptPreview = text.replace(Regex("\\s+"), " ").trim().take(160),
+                            modelUsed = cfg.chatModel,
+                            rounds = 1,
+                            toolCallsJson = "[]",
+                            proposedCount = 0,
+                            acceptedCount = 0,
+                            rejectedDraftsJson = "[]",
+                            renderedDraftCount = 0,
+                            renderStatus = "error",
+                            renderNote = "本轮请求异常中断",
+                            errorMessage = errText.take(400),
+                            durationMs = 0L,
+                            createdAt = errNow,
+                            updatedAt = errNow,
+                            dirty = true
+                        )
                     )
                 }
             } finally {
                 _isAiSending.value = false
                 activeAiJob = null
                 persistActiveSessionAndSync()
+            }
+        }
+    }
+
+    fun recordAiDraftCardRendered(msgId: String, renderedCount: Int, committedCount: Int) {
+        if (msgId.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                aiMemory.recordDraftRenderReceipt(msgId, renderedCount, committedCount)
             }
         }
     }

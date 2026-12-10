@@ -45,6 +45,26 @@ export interface AiWikiPageSyncDto {
   deletedAt?: number | null;
 }
 
+export interface AiTurnTraceSyncDto {
+  id: string;
+  sessionId: string;
+  assistantMsgId: string;
+  userPromptPreview: string;
+  modelUsed: string;
+  rounds: number;
+  toolCallsJson: string;
+  proposedCount: number;
+  acceptedCount: number;
+  rejectedDraftsJson: string;
+  renderedDraftCount: number;
+  renderStatus: string;
+  renderNote: string;
+  errorMessage: string;
+  durationMs: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface UserMemorySnapshotDto {
   version: number;
   reason: string;
@@ -93,6 +113,7 @@ export interface AiMemorySyncRequest {
   userMemory?: UserMemorySyncPayload | null;
   facts?: AiSessionFactSyncDto[];
   wikiPages?: AiWikiPageSyncDto[];
+  traces?: AiTurnTraceSyncDto[];
 }
 
 export interface AiMemorySyncResponse {
@@ -107,6 +128,7 @@ export interface AiMemorySyncResponse {
   };
   facts: AiSessionFactSyncDto[];
   wikiPages: AiWikiPageSyncDto[];
+  traces: AiTurnTraceSyncDto[];
 }
 
 export function emptyFinanceMemorySections(): UserMemorySections {
@@ -316,6 +338,29 @@ function getAiMemoryDb(book: BookKey): Database {
     );
 
     CREATE INDEX IF NOT EXISTS idx_ai_wiki_updated ON ai_wiki_pages(updated_at);
+
+    CREATE TABLE IF NOT EXISTS ai_turn_traces (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      assistant_msg_id TEXT NOT NULL,
+      user_prompt_preview TEXT NOT NULL DEFAULT '',
+      model_used TEXT NOT NULL DEFAULT '',
+      rounds INTEGER NOT NULL DEFAULT 1,
+      tool_calls_json TEXT NOT NULL DEFAULT '[]',
+      proposed_count INTEGER NOT NULL DEFAULT 0,
+      accepted_count INTEGER NOT NULL DEFAULT 0,
+      rejected_drafts_json TEXT NOT NULL DEFAULT '[]',
+      rendered_draft_count INTEGER NOT NULL DEFAULT -1,
+      render_status TEXT NOT NULL DEFAULT 'no_drafts',
+      render_note TEXT NOT NULL DEFAULT '',
+      error_message TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_traces_session ON ai_turn_traces(session_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_traces_updated ON ai_turn_traces(updated_at DESC);
   `);
 
   dbCache.set(dbPath, db);
@@ -631,6 +676,59 @@ function loadWikiPagesSince(db: Database, sinceMs: number): AiWikiPageSyncDto[] 
   }));
 }
 
+function loadTracesSince(db: Database, sinceMs: number): AiTurnTraceSyncDto[] {
+  const rows = db
+    .prepare(
+      `SELECT id, session_id, assistant_msg_id, user_prompt_preview, model_used, rounds,
+              tool_calls_json, proposed_count, accepted_count, rejected_drafts_json,
+              rendered_draft_count, render_status, render_note, error_message, duration_ms,
+              created_at, updated_at
+       FROM ai_turn_traces
+       WHERE updated_at > ?
+       ORDER BY created_at DESC
+       LIMIT 200`
+    )
+    .all(sinceMs) as Array<{
+    id: string;
+    session_id: string;
+    assistant_msg_id: string;
+    user_prompt_preview: string;
+    model_used: string;
+    rounds: number;
+    tool_calls_json: string;
+    proposed_count: number;
+    accepted_count: number;
+    rejected_drafts_json: string;
+    rendered_draft_count: number;
+    render_status: string;
+    render_note: string;
+    error_message: string;
+    duration_ms: number;
+    created_at: number;
+    updated_at: number;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    sessionId: r.session_id,
+    assistantMsgId: r.assistant_msg_id,
+    userPromptPreview: r.user_prompt_preview,
+    modelUsed: r.model_used,
+    rounds: r.rounds,
+    toolCallsJson: r.tool_calls_json,
+    proposedCount: r.proposed_count,
+    acceptedCount: r.accepted_count,
+    rejectedDraftsJson: r.rejected_drafts_json,
+    renderedDraftCount: r.rendered_draft_count,
+    renderStatus: r.render_status,
+    renderNote: r.render_note,
+    errorMessage: r.error_message,
+    durationMs: r.duration_ms,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  }));
+}
+
 export function syncAiMemory(req: AiMemorySyncRequest, book: BookKey = "real"): AiMemorySyncResponse {
   const db = getAiMemoryDb(book);
   const serverTime = Date.now();
@@ -843,6 +941,60 @@ export function syncAiMemory(req: AiMemorySyncRequest, book: BookKey = "real"): 
       );
       touchedWiki = true;
     }
+
+    // 5. Merge incoming turn execution traces (tool calls + client draft render receipts)
+    const incomingTraces = Array.isArray(req.traces) ? req.traces.slice(0, 200) : [];
+    const getTrace = db.prepare("SELECT updated_at FROM ai_turn_traces WHERE id = ?");
+    const upsertTrace = db.prepare(`
+      INSERT INTO ai_turn_traces (
+        id, session_id, assistant_msg_id, user_prompt_preview, model_used, rounds,
+        tool_calls_json, proposed_count, accepted_count, rejected_drafts_json,
+        rendered_draft_count, render_status, render_note, error_message, duration_ms,
+        created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        session_id = excluded.session_id,
+        assistant_msg_id = excluded.assistant_msg_id,
+        user_prompt_preview = excluded.user_prompt_preview,
+        model_used = excluded.model_used,
+        rounds = excluded.rounds,
+        tool_calls_json = excluded.tool_calls_json,
+        proposed_count = excluded.proposed_count,
+        accepted_count = excluded.accepted_count,
+        rejected_drafts_json = excluded.rejected_drafts_json,
+        rendered_draft_count = excluded.rendered_draft_count,
+        render_status = excluded.render_status,
+        render_note = excluded.render_note,
+        error_message = excluded.error_message,
+        duration_ms = excluded.duration_ms,
+        updated_at = excluded.updated_at
+    `);
+    for (const tr of incomingTraces) {
+      if (!tr || typeof tr.id !== "string" || !tr.id.trim()) continue;
+      const inUpd = Number(tr.updatedAt) || serverTime;
+      const existing = getTrace.get(tr.id) as { updated_at: number } | null;
+      if (existing && existing.updated_at >= inUpd) continue;
+      upsertTrace.run(
+        tr.id.trim().slice(0, 80),
+        String(tr.sessionId || "").trim().slice(0, 80),
+        String(tr.assistantMsgId || tr.id).trim().slice(0, 80),
+        String(tr.userPromptPreview || "").slice(0, 300),
+        String(tr.modelUsed || "").slice(0, 80),
+        Math.max(1, Number(tr.rounds || 1)),
+        String(tr.toolCallsJson || "[]").slice(0, 20_000),
+        Math.max(0, Number(tr.proposedCount || 0)),
+        Math.max(0, Number(tr.acceptedCount || 0)),
+        String(tr.rejectedDraftsJson || "[]").slice(0, 4000),
+        Number.isFinite(Number(tr.renderedDraftCount)) ? Number(tr.renderedDraftCount) : -1,
+        String(tr.renderStatus || "no_drafts").slice(0, 32),
+        String(tr.renderNote || "").slice(0, 300),
+        String(tr.errorMessage || "").slice(0, 500),
+        Math.max(0, Number(tr.durationMs || 0)),
+        Number(tr.createdAt) || inUpd,
+        inUpd
+      );
+    }
   });
 
   tx();
@@ -860,7 +1012,8 @@ export function syncAiMemory(req: AiMemorySyncRequest, book: BookKey = "real"): 
     sessions: loadSessionsSince(db, since),
     userMemory: loadUserMemoryState(db),
     facts: loadFactsSince(db, since),
-    wikiPages: loadWikiPagesSince(db, since)
+    wikiPages: loadWikiPagesSince(db, since),
+    traces: loadTracesSince(db, since)
   };
 }
 

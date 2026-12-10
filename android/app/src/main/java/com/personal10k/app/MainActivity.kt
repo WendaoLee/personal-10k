@@ -535,6 +535,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         onDismissDraft = vm::dismissAiDraft,
                         onCommitDraft = vm::commitAiDraft,
                         onCommitAllDrafts = vm::commitAllAiDrafts,
+                        onDraftCardRendered = vm::recordAiDraftCardRendered,
                         onNewChat = vm::startNewAiChat,
                         onJumpToMessage = vm::jumpToAiTarget,
                         onClearScrollTarget = vm::clearAiScrollTarget,

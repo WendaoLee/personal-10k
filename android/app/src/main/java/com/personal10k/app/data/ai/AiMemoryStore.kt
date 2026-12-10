@@ -5,6 +5,7 @@ import com.personal10k.app.data.local.AiMemoryDao
 import com.personal10k.app.data.local.AiMessageEntity
 import com.personal10k.app.data.local.AiSessionEntity
 import com.personal10k.app.data.local.AiSessionFactEntity
+import com.personal10k.app.data.local.AiTurnTraceEntity
 import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.local.UserMemoryStateEntity
@@ -1058,7 +1059,125 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
             root.put("wikiPages", wArr)
         }
 
+        val dirtyTraces = dao.getDirtyTraces()
+        if (dirtyTraces.isNotEmpty()) {
+            val tArr = JSONArray()
+            for (t in dirtyTraces) {
+                tArr.put(JSONObject().apply {
+                    put("id", t.id)
+                    put("sessionId", t.sessionId)
+                    put("assistantMsgId", t.assistantMsgId)
+                    put("userPromptPreview", t.userPromptPreview)
+                    put("modelUsed", t.modelUsed)
+                    put("rounds", t.rounds)
+                    put("toolCallsJson", t.toolCallsJson)
+                    put("proposedCount", t.proposedCount)
+                    put("acceptedCount", t.acceptedCount)
+                    put("rejectedDraftsJson", t.rejectedDraftsJson)
+                    put("renderedDraftCount", t.renderedDraftCount)
+                    put("renderStatus", t.renderStatus)
+                    put("renderNote", t.renderNote)
+                    put("errorMessage", t.errorMessage)
+                    put("durationMs", t.durationMs)
+                    put("createdAt", t.createdAt)
+                    put("updatedAt", t.updatedAt)
+                })
+            }
+            root.put("traces", tArr)
+        }
+
         root
+    }
+
+    suspend fun saveTurnTrace(entity: AiTurnTraceEntity) = withContext(Dispatchers.IO) {
+        dao.upsertTrace(entity)
+    }
+
+    suspend fun recordDraftRenderReceipt(
+        assistantMsgId: String,
+        renderedDraftCount: Int,
+        committedCount: Int
+    ) = withContext(Dispatchers.IO) {
+        val existing = dao.getTraceByMessageId(assistantMsgId) ?: return@withContext
+        val status = when {
+            renderedDraftCount <= 0 -> "empty"
+            committedCount >= renderedDraftCount -> "committed"
+            else -> "rendered"
+        }
+        val note = when (status) {
+            "committed" -> "客户端已渲染 $renderedDraftCount 张草稿卡，已全部确认入账 ($committedCount/$renderedDraftCount)"
+            "rendered" -> "客户端已成功渲染 $renderedDraftCount 张待确认入账卡片（已入账 $committedCount/$renderedDraftCount）"
+            else -> "客户端草稿列表为空"
+        }
+        if (existing.renderedDraftCount == renderedDraftCount && existing.renderStatus == status && existing.renderNote == note) {
+            return@withContext
+        }
+        dao.updateTraceRenderReceipt(
+            msgId = assistantMsgId,
+            renderedCount = renderedDraftCount,
+            renderStatus = status,
+            renderNote = note,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun readChatTracesJson(
+        currentSessionId: String?,
+        scope: String = "current_session",
+        messageId: String = "",
+        limit: Int = 6
+    ): String = withContext(Dispatchers.IO) {
+        val cap = limit.coerceIn(1, 20)
+        val rows = when {
+            messageId.isNotBlank() -> listOfNotNull(dao.getTraceByMessageId(messageId.trim()))
+            scope == "all_sessions" || currentSessionId.isNullOrBlank() -> dao.getRecentTraces(cap)
+            else -> dao.getTracesForSession(currentSessionId, cap)
+        }
+        val arr = JSONArray()
+        for (r in rows) {
+            val timeStr = Instant.ofEpochMilli(r.createdAt)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDateTime()
+                .toString()
+                .replace('T', ' ')
+                .take(19)
+            val toolArr = runCatching { JSONArray(r.toolCallsJson) }.getOrDefault(JSONArray())
+            val rejArr = runCatching { JSONArray(r.rejectedDraftsJson) }.getOrDefault(JSONArray())
+            val msgEntity = dao.getMessages(r.sessionId).firstOrNull { it.id == r.assistantMsgId }
+            val actualDraftsInDb = if (msgEntity != null) draftsFromJson(msgEntity.draftsJson).size else -1
+            arr.put(JSONObject().apply {
+                put("assistantMsgId", r.assistantMsgId)
+                put("sessionId", r.sessionId)
+                put("time", timeStr)
+                put("userPrompt", r.userPromptPreview)
+                put("modelUsed", r.modelUsed)
+                put("rounds", r.rounds)
+                put("toolCallCount", toolArr.length())
+                put("toolCalls", toolArr)
+                put("proposeEntries", JSONObject().apply {
+                    put("submittedCount", r.proposedCount)
+                    put("acceptedCount", r.acceptedCount)
+                    put("rejectedReasons", rejArr)
+                    put("savedDraftsInMessageDb", actualDraftsInDb)
+                })
+                put("clientRender", JSONObject().apply {
+                    put("status", r.renderStatus)
+                    put("renderedDraftCount", r.renderedDraftCount)
+                    put("note", r.renderNote)
+                })
+                if (r.errorMessage.isNotBlank()) put("error", r.errorMessage)
+                put("durationMs", r.durationMs)
+            })
+        }
+        JSONObject().apply {
+            put("ok", true)
+            put("scope", if (messageId.isNotBlank()) "message" else scope)
+            put("count", arr.length())
+            put("traces", arr)
+            if (arr.length() == 0) {
+                put("note", "当前范围内尚无已记录的运行 Trace（升级前历史轮次未记录 Trace，仅新对话轮次有完整记录）")
+            }
+        }.toString()
     }
 
     suspend fun applySyncResponseJson(resp: JSONObject): Long = withContext(Dispatchers.IO) {
@@ -1074,6 +1193,10 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
         val pushedWiki = dao.getDirtyWikiPages().map { it.pageKey }
         if (pushedWiki.isNotEmpty()) {
             dao.markWikiPagesClean(pushedWiki)
+        }
+        val pushedTraces = dao.getDirtyTraces().map { it.id }
+        if (pushedTraces.isNotEmpty()) {
+            dao.markTracesClean(pushedTraces)
         }
 
         // Apply remote sessions newer than local
@@ -1234,6 +1357,39 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                     bodyTokens = encodeTokens(tokenizeLinger(body)),
                     updatedAt = remoteUpd,
                     deletedAt = deletedAt,
+                    dirty = false
+                )
+            )
+        }
+
+        // Apply remote traces newer than local
+        val tracesArr = resp.optJSONArray("traces") ?: JSONArray()
+        for (i in 0 until tracesArr.length()) {
+            val to = tracesArr.optJSONObject(i) ?: continue
+            val tid = to.optString("id").trim()
+            if (tid.isEmpty()) continue
+            val remoteUpd = to.optLong("updatedAt", 0L)
+            val local = dao.getTrace(tid)
+            if (local != null && local.updatedAt >= remoteUpd) continue
+            dao.upsertTrace(
+                AiTurnTraceEntity(
+                    id = tid,
+                    sessionId = to.optString("sessionId", ""),
+                    assistantMsgId = to.optString("assistantMsgId", tid),
+                    userPromptPreview = to.optString("userPromptPreview", ""),
+                    modelUsed = to.optString("modelUsed", ""),
+                    rounds = to.optInt("rounds", 1),
+                    toolCallsJson = to.optString("toolCallsJson", "[]"),
+                    proposedCount = to.optInt("proposedCount", 0),
+                    acceptedCount = to.optInt("acceptedCount", 0),
+                    rejectedDraftsJson = to.optString("rejectedDraftsJson", "[]"),
+                    renderedDraftCount = to.optInt("renderedDraftCount", -1),
+                    renderStatus = to.optString("renderStatus", "no_drafts"),
+                    renderNote = to.optString("renderNote", ""),
+                    errorMessage = to.optString("errorMessage", ""),
+                    durationMs = to.optLong("durationMs", 0L),
+                    createdAt = to.optLong("createdAt", remoteUpd),
+                    updatedAt = remoteUpd,
                     dirty = false
                 )
             )

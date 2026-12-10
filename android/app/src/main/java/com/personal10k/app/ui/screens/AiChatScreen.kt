@@ -244,6 +244,7 @@ fun AiChatScreen(
     onDismissDraft: (msgId: String, draftId: String) -> Unit,
     onCommitDraft: (msgId: String, draft: AiDraftEntry) -> Unit,
     onCommitAllDrafts: (msgId: String) -> Unit,
+    onDraftCardRendered: (msgId: String, renderedCount: Int, committedCount: Int) -> Unit = { _, _, _ -> },
     onNewChat: () -> Unit,
     onJumpToMessage: (sessionId: String, messageId: String?) -> Unit,
     onClearScrollTarget: () -> Unit,
@@ -674,6 +675,7 @@ fun AiChatScreen(
                             }
                             is ChatTimelineItem.AssistantDrafts -> {
                                 DraftGroupCard(
+                                    msgId = item.msg.id,
                                     drafts = item.msg.drafts,
                                     accNameMap = accNameMap,
                                     accRowMap = accRowMap,
@@ -683,7 +685,8 @@ fun AiChatScreen(
                                     onEdit = { d -> editingDraftPair = item.msg.id to d },
                                     onDismiss = { d -> onDismissDraft(item.msg.id, d.id) },
                                     onCommit = { d -> onCommitDraft(item.msg.id, d) },
-                                    onCommitAll = { onCommitAllDrafts(item.msg.id) }
+                                    onCommitAll = { onCommitAllDrafts(item.msg.id) },
+                                    onRendered = onDraftCardRendered
                                 )
                             }
                         }
@@ -1666,6 +1669,7 @@ private fun AssistantBodySection(
 
 @Composable
 private fun DraftGroupCard(
+    msgId: String,
     drafts: List<AiDraftEntry>,
     accNameMap: Map<String, String>,
     accRowMap: Map<String, String>,
@@ -1675,11 +1679,16 @@ private fun DraftGroupCard(
     onEdit: (AiDraftEntry) -> Unit,
     onDismiss: (AiDraftEntry) -> Unit,
     onCommit: (AiDraftEntry) -> Unit,
-    onCommitAll: () -> Unit
+    onCommitAll: () -> Unit,
+    onRendered: (msgId: String, renderedCount: Int, committedCount: Int) -> Unit
 ) {
     val palette = LocalP10kPalette.current
     val pendingValidCount = drafts.count { !it.committed && it.frozenWarning == null }
     val committedCount = drafts.count { it.committed }
+
+    LaunchedEffect(msgId, drafts.size, committedCount) {
+        onRendered(msgId, drafts.size, committedCount)
+    }
 
     Column(
         modifier = Modifier
