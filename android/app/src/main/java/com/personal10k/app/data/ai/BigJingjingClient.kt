@@ -80,12 +80,63 @@ data class HubReminderBriefDto(
     val repeatRule: String
 )
 
+data class HubSelfTaskDto(
+    val id: String,
+    val title: String,
+    val intent: String,
+    val scheduleType: String,
+    val scheduleValue: String,
+    val nextRunAt: Long,
+    val lastRunAt: Long,
+    val lastOutcome: String,
+    val status: String
+)
+
+data class HubPeerStateDto(
+    val online: Boolean = false,
+    val connections: Int = 0,
+    val lastSeenAt: Long = 0L
+)
+
+data class HubPeerQueryEvent(
+    val reqId: String,
+    val peerId: String,
+    val from: String,
+    val topic: String,
+    val question: String,
+    val context: String
+)
+
+data class PersonalMemoItemDto(
+    val id: String = "",
+    val status: String = "",
+    val text: String = ""
+)
+
+data class ProjectTodoGroupDto(
+    val key: String = "",
+    val title: String = "",
+    val items: List<PersonalMemoItemDto> = emptyList()
+)
+
+data class PersonalMemoSnapshotDto(
+    val available: Boolean = false,
+    val syncedAt: Long = 0L,
+    val title: String = "个人备忘录",
+    val updatedAt: String = "",
+    val openItems: List<PersonalMemoItemDto> = emptyList(),
+    val closedItems: List<PersonalMemoItemDto> = emptyList(),
+    val projectTodos: List<ProjectTodoGroupDto> = emptyList()
+)
+
 data class HubMemorySnapshotDto(
     val sections: Map<String, List<String>> = emptyMap(),
     val wikiPages: List<HubWikiBriefDto> = emptyList(),
     val facts: List<HubFactBriefDto> = emptyList(),
     val recentContexts: List<HubContextBriefDto> = emptyList(),
     val reminders: List<HubReminderBriefDto> = emptyList(),
+    val selfTasks: List<HubSelfTaskDto> = emptyList(),
+    val peers: Map<String, HubPeerStateDto> = emptyMap(),
     val recentContextCount: Int = 0
 )
 
@@ -228,12 +279,37 @@ class BigJingjingClient {
                     repeatRule = o["repeatRule"]?.jsonPrimitive?.contentOrNull ?: o["repeat_rule"]?.jsonPrimitive?.contentOrNull ?: ""
                 )
             }.orEmpty()
+            val selfTasks = obj["selfTasks"]?.jsonArray?.mapNotNull { el ->
+                val o = el.jsonObject
+                HubSelfTaskDto(
+                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                    intent = o["intent"]?.jsonPrimitive?.contentOrNull ?: "",
+                    scheduleType = o["scheduleType"]?.jsonPrimitive?.contentOrNull ?: "daily",
+                    scheduleValue = o["scheduleValue"]?.jsonPrimitive?.contentOrNull ?: "",
+                    nextRunAt = o["nextRunAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    lastRunAt = o["lastRunAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    lastOutcome = o["lastOutcome"]?.jsonPrimitive?.contentOrNull ?: "",
+                    status = o["status"]?.jsonPrimitive?.contentOrNull ?: "active"
+                )
+            }.orEmpty()
+            val peersMap = linkedMapOf<String, HubPeerStateDto>()
+            obj["peers"]?.jsonObject?.forEach { (pk, pv) ->
+                val po = runCatching { pv.jsonObject }.getOrNull() ?: return@forEach
+                peersMap[pk] = HubPeerStateDto(
+                    online = po["online"]?.jsonPrimitive?.booleanOrNull == true,
+                    connections = po["connections"]?.jsonPrimitive?.intOrNull ?: 0,
+                    lastSeenAt = po["lastSeenAt"]?.jsonPrimitive?.longOrNull ?: 0L
+                )
+            }
             HubMemorySnapshotDto(
                 sections = sections,
                 wikiPages = wikis,
                 facts = facts,
                 recentContexts = contexts,
                 reminders = reminders,
+                selfTasks = selfTasks,
+                peers = peersMap,
                 recentContextCount = contexts.size
             )
         }
@@ -359,6 +435,114 @@ class BigJingjingClient {
         }
     }
 
+    suspend fun triggerSelfTaskNow(
+        serverUrl: String,
+        deviceToken: String,
+        taskId: String = ""
+    ): String = withContext(Dispatchers.IO) {
+        val body = if (taskId.isNotBlank()) "{\"id\":${quoteJson(taskId)}}" else "{}"
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/self-tasks/run")
+            .header("Authorization", "Bearer $deviceToken")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["outcome"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "大鲸鲸已完成一次自主日程" }
+        }
+    }
+
+    suspend fun fetchPersonalMemo(
+        serverUrl: String,
+        deviceToken: String,
+        query: String = ""
+    ): Pair<String, PersonalMemoSnapshotDto> = withContext(Dispatchers.IO) {
+        val qs = if (query.isNotBlank()) "?query=${java.net.URLEncoder.encode(query, "UTF-8")}" else ""
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/memo$qs")
+            .header("Authorization", "Bearer $deviceToken")
+            .get()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            raw to parsePersonalMemoJson(raw)
+        }
+    }
+
+    fun parsePersonalMemoJson(raw: String): PersonalMemoSnapshotDto {
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: return PersonalMemoSnapshotDto()
+        val available = obj["available"]?.jsonPrimitive?.booleanOrNull == true
+        val syncedAt = obj["syncedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val pm = obj["personalMemo"]?.jsonObject
+        val title = pm?.get("title")?.jsonPrimitive?.contentOrNull ?: "个人备忘录"
+        val updatedAt = pm?.get("updatedAt")?.jsonPrimitive?.contentOrNull ?: ""
+        fun parseItems(arr: kotlinx.serialization.json.JsonArray?): List<PersonalMemoItemDto> =
+            arr?.mapNotNull { el ->
+                val o = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val txt = o["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (txt.isEmpty()) return@mapNotNull null
+                PersonalMemoItemDto(
+                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    status = o["status"]?.jsonPrimitive?.contentOrNull ?: "",
+                    text = txt
+                )
+            }.orEmpty()
+        val openItems = parseItems(pm?.get("openItems")?.jsonArray)
+        val closedItems = parseItems(pm?.get("closedItems")?.jsonArray)
+        val projectTodos = obj["projectTodos"]?.jsonArray?.mapNotNull { el ->
+            val o = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val gItems = parseItems(o["items"]?.jsonArray)
+            if (gItems.isEmpty()) return@mapNotNull null
+            ProjectTodoGroupDto(
+                key = o["key"]?.jsonPrimitive?.contentOrNull ?: "",
+                title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                items = gItems
+            )
+        }.orEmpty()
+        return PersonalMemoSnapshotDto(
+            available = available,
+            syncedAt = syncedAt,
+            title = title,
+            updatedAt = updatedAt,
+            openItems = openItems,
+            closedItems = closedItems,
+            projectTodos = projectTodos
+        )
+    }
+
+    suspend fun replyToPeerQuery(
+        serverUrl: String,
+        deviceToken: String,
+        reqId: String,
+        ok: Boolean,
+        reply: String,
+        error: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val body = buildString {
+            append("{\"reqId\":")
+            append(quoteJson(reqId))
+            append(",\"ok\":")
+            append(if (ok) "true" else "false")
+            append(",\"reply\":")
+            append(quoteJson(reply))
+            if (!error.isNullOrBlank()) {
+                append(",\"error\":")
+                append(quoteJson(error))
+            }
+            append('}')
+        }
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/peers/little_jingjing/reply")
+            .header("Authorization", "Bearer $deviceToken")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        runCatching { apiClient.newCall(req).execute().close() }
+    }
+
     /**
      * Streams live chat turn with cloud Big Jingjing (unmodified official agy CLI on server),
      * supporting optional images and extracted documents.
@@ -471,12 +655,15 @@ class BigJingjingClient {
         serverUrl: String,
         deviceToken: String,
         sinceId: Long,
+        peerTag: String = "little_jingjing",
         onConnected: () -> Unit = {},
         onMessage: (HubMessageDto) -> Unit,
+        onPeerQuery: (HubPeerQueryEvent) -> Unit = {},
         onCallCreated: (Call) -> Unit = {}
     ) {
+        val peerParam = if (peerTag.isNotBlank()) "&peer=$peerTag" else ""
         val req = Request.Builder()
-            .url("${hubBase(serverUrl)}/api/events?sinceId=$sinceId")
+            .url("${hubBase(serverUrl)}/api/events?sinceId=$sinceId$peerParam")
             .header("Authorization", "Bearer $deviceToken")
             .header("Accept", "text/event-stream")
             .get()
@@ -495,6 +682,19 @@ class BigJingjingClient {
                         parseMessageDto(json.parseToJsonElement(data).jsonObject)
                     }.getOrNull()
                     if (dto != null) onMessage(dto)
+                } else if (eventName == "peer_query") {
+                    val ev = runCatching {
+                        val o = json.parseToJsonElement(data).jsonObject
+                        HubPeerQueryEvent(
+                            reqId = o["reqId"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null,
+                            peerId = o["peerId"]?.jsonPrimitive?.contentOrNull ?: "little_jingjing",
+                            from = o["from"]?.jsonPrimitive?.contentOrNull ?: "大鲸鲸",
+                            topic = o["topic"]?.jsonPrimitive?.contentOrNull ?: "",
+                            question = o["question"]?.jsonPrimitive?.contentOrNull ?: "",
+                            context = o["context"]?.jsonPrimitive?.contentOrNull ?: ""
+                        )
+                    }.getOrNull()
+                    if (ev != null && ev.question.isNotBlank()) onPeerQuery(ev)
                 }
             }
         }

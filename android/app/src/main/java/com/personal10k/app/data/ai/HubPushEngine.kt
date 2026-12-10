@@ -265,6 +265,7 @@ class HubKeepAliveService : Service() {
                             serverUrl = paired.serverUrl,
                             deviceToken = paired.deviceToken,
                             sinceId = sinceId,
+                            peerTag = "",
                             onConnected = { backoffMs = 2_000L },
                             onMessage = { msg ->
                                 if (msg.kind == "proactive" || msg.kind == "context_ingest") {

@@ -85,6 +85,7 @@ import com.personal10k.app.ui.screens.BigJingjingChatScreen
 import com.personal10k.app.ui.screens.BigJingjingHubScreen
 import com.personal10k.app.ui.screens.BriefScreen
 import com.personal10k.app.ui.screens.LedgerScreen
+import com.personal10k.app.ui.screens.PersonalMemoScreen
 import com.personal10k.app.ui.screens.RecordScreen
 import com.personal10k.app.ui.screens.SettingsScreen
 import androidx.annotation.DrawableRes
@@ -266,6 +267,9 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val hubPendingDocs by vm.hubPendingDocs.collectAsState()
     val isHubOcringDoc by vm.isHubOcringDoc.collectAsState()
     val isHubReflecting by vm.isHubReflecting.collectAsState()
+    val isHubRunningSelfTask by vm.isHubRunningSelfTask.collectAsState()
+    val personalMemo by vm.personalMemo.collectAsState()
+    val isLoadingMemo by vm.isLoadingMemo.collectAsState()
     val updateState by vm.updateState.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
@@ -274,6 +278,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     var showAiSettingsScreen by remember { mutableStateOf(false) }
     var showLittleMemoryScreen by remember { mutableStateOf(false) }
     var showBigHubScreen by remember { mutableStateOf(false) }
+    var showPersonalMemoScreen by remember { mutableStateOf(false) }
 
     LaunchedEffect(openAiRequested) {
         if (openAiRequested) {
@@ -376,6 +381,23 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
         return
     }
 
+    if (showPersonalMemoScreen) {
+        BackHandler { showPersonalMemoScreen = false }
+        Box(modifier = Modifier.fillMaxSize()) {
+            PersonalMemoScreen(
+                snapshot = personalMemo,
+                isLoading = isLoadingMemo,
+                onRefresh = { vm.refreshPersonalMemo(silent = false) },
+                onBack = { showPersonalMemoScreen = false }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+            )
+        }
+        return
+    }
+
     if (showBigHubScreen) {
         BackHandler { showBigHubScreen = false }
         Box(modifier = Modifier.fillMaxSize()) {
@@ -384,11 +406,13 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 memorySnapshot = hubMemorySnapshot,
                 isLoading = isHubLoading,
                 isReflecting = isHubReflecting,
+                isRunningSelfTask = isHubRunningSelfTask,
                 onRefresh = {
                     vm.refreshBigJingjing(silent = false)
                     vm.loadBigJingjingMemory()
                 },
                 onTriggerReflect = vm::triggerBigJingjingReflection,
+                onRunSelfTask = vm::runBigJingjingSelfTask,
                 onSendTestPush = vm::sendBigJingjingTestPush,
                 onSwitchToLittle = {
                     showBigHubScreen = false
@@ -565,9 +589,15 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.brand_avatar),
-                        contentDescription = null,
+                        contentDescription = "个人备忘",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(30.dp).clip(CircleShape)
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showPersonalMemoScreen = true
+                            }
                     )
                     Text(
                         text = topTitle,
@@ -821,6 +851,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                     onToggleHubRealtimeBg = vm::setHubRealtimeBgEnabled,
                     onOpenAccountOrder = { showAccountOrderScreen = true },
                     onOpenAiSettings = { showAiSettingsScreen = true },
+                    onOpenPersonalMemo = { showPersonalMemoScreen = true },
                     onCheckUpdates = vm::openUpdateSheet,
                     onDownloadUpdate = vm::downloadAndInstallUpdate,
                     onDismissUpdateSheet = vm::dismissUpdateSheet,

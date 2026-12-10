@@ -239,7 +239,14 @@ class CredentialStore(context: Context) {
         uiPrefs.edit().putString(KEY_DISTILLED_WATERMARKS, obj.toString()).apply()
     }
 
+    fun getPersonalMemoCacheJson(): String? = uiPrefs.getString(KEY_PERSONAL_MEMO_CACHE, null)
+
+    fun setPersonalMemoCacheJson(raw: String) {
+        uiPrefs.edit().putString(KEY_PERSONAL_MEMO_CACHE, raw).apply()
+    }
+
     companion object {
+        private const val KEY_PERSONAL_MEMO_CACHE = "personal_memo_cache_json"
         private const val KEY_DISTILLED_WATERMARKS = "ai_distilled_watermarks"
         private const val KEY_HUB_LAST_NOTIFIED_ID = "hub_last_notified_id"
         private const val KEY_HUB_REALTIME_BG = "hub_realtime_bg"

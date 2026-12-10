@@ -19,7 +19,9 @@ import com.personal10k.app.data.ai.HubHealthDto
 import com.personal10k.app.data.ai.HubMemorySnapshotDto
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
+import com.personal10k.app.data.ai.HubPeerQueryEvent
 import com.personal10k.app.data.ai.ImageEncoder
+import com.personal10k.app.data.ai.PersonalMemoSnapshotDto
 import com.personal10k.app.data.ai.SessionCarryOver
 import com.personal10k.app.data.ai.TimelineSessionBlock
 import com.personal10k.app.data.ai.UserMemoryBundle
@@ -267,6 +269,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isHubReflecting = MutableStateFlow(false)
     val isHubReflecting: StateFlow<Boolean> = _isHubReflecting.asStateFlow()
+
+    private val _isHubRunningSelfTask = MutableStateFlow(false)
+    val isHubRunningSelfTask: StateFlow<Boolean> = _isHubRunningSelfTask.asStateFlow()
+
+    private val _personalMemo = MutableStateFlow<PersonalMemoSnapshotDto?>(
+        creds.getPersonalMemoCacheJson()?.let { hubClient.parsePersonalMemoJson(it) }
+    )
+    val personalMemo: StateFlow<PersonalMemoSnapshotDto?> = _personalMemo.asStateFlow()
+
+    private val _isLoadingMemo = MutableStateFlow(false)
+    val isLoadingMemo: StateFlow<Boolean> = _isLoadingMemo.asStateFlow()
 
     private val _lastSyncTime = MutableStateFlow(creds.getLastSyncTime())
     val lastSyncTime: StateFlow<String?> = _lastSyncTime.asStateFlow()
@@ -1529,6 +1542,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     },
+                    onReadPersonalMemo = _credentials.value?.let { paired ->
+                        { query, scope ->
+                            readPersonalMemoForTool(paired, query, scope)
+                        }
+                    },
                     onProgress = { reasoning, content, statusNote ->
                         _aiMessages.value = _aiMessages.value.map { m ->
                             if (m.id != assistantMsgId) m
@@ -1695,6 +1713,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             HubNotificationHelper.startKeepAliveService(getApplication())
         }
         refreshBigJingjing(silent = true)
+        refreshPersonalMemo(silent = true)
         startHubSseCollector()
     }
 
@@ -1810,6 +1829,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         serverUrl = paired.serverUrl,
                         deviceToken = paired.deviceToken,
                         sinceId = sinceId,
+                        peerTag = "little_jingjing",
                         onConnected = { backoffMs = 2_000L },
                         onMessage = { msg ->
                             mergeHubMessage(msg)
@@ -1819,6 +1839,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             } else if (shouldAlert) {
                                 _hubUnreadCount.value += 1
                                 HubNotificationHelper.notifyMessageIfNew(getApplication(), msg, creds)
+                            }
+                        },
+                        onPeerQuery = { ev ->
+                            viewModelScope.launch(Dispatchers.IO) {
+                                handleInboundPeerQueryForLittle(paired, ev)
                             }
                         },
                         onCallCreated = { hubSseCall = it }
@@ -1905,6 +1930,148 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeHubPendingDoc(id: String) {
         _hubPendingDocs.value = _hubPendingDocs.value.filterNot { it.id == id }
+    }
+
+    fun refreshPersonalMemo(silent: Boolean = false) {
+        val paired = _credentials.value ?: return
+        viewModelScope.launch {
+            if (!silent) _isLoadingMemo.value = true
+            try {
+                val (raw, parsed) = hubClient.fetchPersonalMemo(paired.serverUrl, paired.deviceToken)
+                creds.setPersonalMemoCacheJson(raw)
+                _personalMemo.value = parsed
+            } catch (e: Exception) {
+                if (!silent) _banner.value = UiBanner("刷新个人备忘录失败：${e.message}", isError = true)
+            } finally {
+                _isLoadingMemo.value = false
+            }
+        }
+    }
+
+    private suspend fun readPersonalMemoForTool(
+        paired: PairedCredentials,
+        query: String,
+        scope: String
+    ): String {
+        val snap = runCatching {
+            val (raw, parsed) = hubClient.fetchPersonalMemo(paired.serverUrl, paired.deviceToken, query)
+            if (query.isBlank()) {
+                creds.setPersonalMemoCacheJson(raw)
+                _personalMemo.value = parsed
+            }
+            parsed
+        }.getOrElse { _personalMemo.value }
+            ?: return """{"available":false,"note":"暂无已同步的个人备忘录"}"""
+
+        val out = org.json.JSONObject()
+        out.put("available", snap.available)
+        out.put("updatedAt", snap.updatedAt)
+        if (scope != "projects") {
+            val arr = org.json.JSONArray()
+            snap.openItems.forEach { it ->
+                arr.put(org.json.JSONObject().apply {
+                    if (it.status.isNotBlank()) put("status", it.status)
+                    put("text", it.text)
+                })
+            }
+            out.put("memoOpenItems", arr)
+        }
+        if (scope != "memo") {
+            val groups = org.json.JSONArray()
+            snap.projectTodos.forEach { g ->
+                groups.put(org.json.JSONObject().apply {
+                    put("project", g.title)
+                    put("items", org.json.JSONArray(g.items.map { item ->
+                        if (item.status.isNotBlank()) "[${item.status}] ${item.text}" else item.text
+                    }))
+                })
+            }
+            out.put("projectTodos", groups)
+        }
+        return out.toString()
+    }
+
+    /**
+     * Handles a live 1-hop query from cloud Big Jingjing to phone-side Little Jingjing.
+     * Strictly disables outbound Big Jingjing tools (`onAskBigJingjing = null`) to prevent ping-pong loops.
+     */
+    private suspend fun handleInboundPeerQueryForLittle(paired: PairedCredentials, ev: HubPeerQueryEvent) {
+        val cfg = _aiConfig.value
+        if (!cfg.isConfigured) {
+            hubClient.replyToPeerQuery(
+                serverUrl = paired.serverUrl,
+                deviceToken = paired.deviceToken,
+                reqId = ev.reqId,
+                ok = false,
+                reply = "",
+                error = "手机端小鲸鲸尚未配置 DeepSeek API Key"
+            )
+            return
+        }
+        try {
+            val memPrompt = UserMemoryEngine.renderCompactPromptBlock(aiMemory.getUserMemoryBundle().sections)
+            val prompt = buildString {
+                appendLine("[来自云端姐姐「${ev.from}」的实时对话（单跳答复，直接像妹妹一样自然回答她，可先查本地实时账本余额/流水/记忆后再答）]")
+                if (ev.topic.isNotBlank()) appendLine("主题：${ev.topic}")
+                if (ev.context.isNotBlank()) appendLine("背景：${ev.context}")
+                appendLine("${ev.from}对你说：${ev.question}")
+            }.trim()
+
+            val res = aiClient.chatStreaming(
+                config = cfg,
+                useThinking = false,
+                enableWebSearch = false,
+                history = emptyList(),
+                userText = prompt,
+                attachedImages = emptyList(),
+                attachedDocs = emptyList(),
+                snapshot = snapshot.value,
+                accounts = cachedAccounts.value,
+                syncedTxs = syncedTxs.value,
+                unsynced = unsyncedEntries.value,
+                userMemoryPrompt = memPrompt,
+                memoryStore = aiMemory,
+                currentSessionId = null,
+                onAskBigJingjing = null,
+                onReportToBigJingjing = null,
+                onReadPersonalMemo = { q, s -> readPersonalMemoForTool(paired, q, s) },
+                onProgress = { _, _, _ -> }
+            )
+            hubClient.replyToPeerQuery(
+                serverUrl = paired.serverUrl,
+                deviceToken = paired.deviceToken,
+                reqId = ev.reqId,
+                ok = true,
+                reply = res.replyText
+            )
+        } catch (e: Exception) {
+            hubClient.replyToPeerQuery(
+                serverUrl = paired.serverUrl,
+                deviceToken = paired.deviceToken,
+                reqId = ev.reqId,
+                ok = false,
+                reply = "",
+                error = e.message ?: "小鲸鲸暂时无法应答"
+            )
+        }
+    }
+
+    fun runBigJingjingSelfTask(taskId: String = "") {
+        val paired = _credentials.value ?: return
+        if (_isHubRunningSelfTask.value) return
+        viewModelScope.launch {
+            _isHubRunningSelfTask.value = true
+            try {
+                val outcome = hubClient.triggerSelfTaskNow(paired.serverUrl, paired.deviceToken, taskId)
+                loadBigJingjingMemory()
+                refreshBigJingjing(silent = true)
+                _banner.value = UiBanner(outcome.take(64))
+            } catch (e: Exception) {
+                _banner.value = UiBanner("执行自主日程失败：${e.message}", isError = true)
+            } finally {
+                _isHubRunningSelfTask.value = false
+            }
+        }
     }
 
     fun triggerBigJingjingReflection() {

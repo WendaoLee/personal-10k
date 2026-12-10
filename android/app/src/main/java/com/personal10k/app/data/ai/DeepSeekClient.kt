@@ -388,6 +388,7 @@ class DeepSeekClient {
         onMemoryMutated: (() -> Unit)? = null,
         onAskBigJingjing: (suspend (topic: String, question: String, context: String) -> String)? = null,
         onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)? = null,
+        onReadPersonalMemo: (suspend (query: String, scope: String) -> String)? = null,
         onProgress: (reasoning: String, content: String, statusNote: String?) -> Unit
     ): AiChatResult = withContext(Dispatchers.IO) {
         if (config.apiKey.isBlank()) {
@@ -517,7 +518,8 @@ class DeepSeekClient {
                     messages = messages,
                     tools = buildToolsSchema(
                         includeServerWebTools = useServerWebTools,
-                        includeBigJingjingTools = onAskBigJingjing != null
+                        includeBigJingjingTools = onAskBigJingjing != null,
+                        includePersonalMemoTool = onReadPersonalMemo != null
                     ),
                     isDeepSeek = isDeepSeek,
                     useThinking = useThinking,
@@ -535,7 +537,8 @@ class DeepSeekClient {
                         messages = messages,
                         tools = buildToolsSchema(
                             includeServerWebTools = false,
-                            includeBigJingjingTools = onAskBigJingjing != null
+                            includeBigJingjingTools = onAskBigJingjing != null,
+                            includePersonalMemoTool = onReadPersonalMemo != null
                         ),
                         isDeepSeek = isDeepSeek,
                         useThinking = useThinking,
@@ -591,6 +594,7 @@ class DeepSeekClient {
                     "conversation_read", "read_past_conversation" -> "正在查看历史对话细节..."
                     "ask_big_jingjing" -> "正在与大鲸鲸沟通..."
                     "report_to_big_jingjing" -> "正在向大鲸鲸汇报..."
+                    "get_personal_memo" -> "正在查阅个人备忘录..."
                     "propose_entries" -> "正在生成入账预览..."
                     else -> "正在处理..."
                 }
@@ -608,6 +612,7 @@ class DeepSeekClient {
                     onMemoryMutated = onMemoryMutated,
                     onAskBigJingjing = onAskBigJingjing,
                     onReportToBigJingjing = onReportToBigJingjing,
+                    onReadPersonalMemo = onReadPersonalMemo,
                     outDrafts = proposedDrafts
                 )
                 messages.put(JSONObject().apply {
@@ -990,6 +995,7 @@ $transcript
 - 当用户纠正你的错误（如算错账、归错科目、漏算余额）、约定你的说话习惯或明确要求「记住这个」时，立刻在当轮调用 memory_remember 将教训或约定写入长期记忆，并真诚记住不重犯；若是长篇专题/规划结论，可调用 wiki_patch 沉淀到 Wiki。
 - 询问实时市场行情、最新税法、理财产品利率或链接内容时，可调用联网搜索/网页读取工具查证。
 - 你有一位在云端 24x7 运行的姐姐「大鲸鲸」，她负责统筹用户在电脑/飞书等其他终端的进展、维护跨端长期认知与云端定时提醒。当用户问起电脑/飞书进度、要设定云端定时提醒、想听听姐姐的看法或明确让你找大鲸鲸商量时，直接调用 ask_big_jingjing 与她对话；当你完成重要财务复盘、发现异常开支风险或用户让你把某件事同步给大鲸鲸时，调用 report_to_big_jingjing 向她汇报。
+- 当用户问起自己的个人备忘录、临时待办或项目待办清单时，可调用 get_personal_memo 直接查阅同步的个人备忘录。
 - 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。
 - 调用 propose_entries 后，客户端会在你的回复下方自动渲染「待确认入账」卡片。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
 - 面向用户的正文回复一律使用中文交易类型（支出、收入、转账、还债等）和中文账户名，严禁直接露出 transfer、expense、Assets:... 等内部英文代码。
@@ -1006,7 +1012,8 @@ $staticAccounts$memBlock$carryBlock
 
     private fun buildToolsSchema(
         includeServerWebTools: Boolean,
-        includeBigJingjingTools: Boolean = false
+        includeBigJingjingTools: Boolean = false,
+        includePersonalMemoTool: Boolean = false
     ): JSONArray = JSONArray().apply {
         if (includeServerWebTools) {
             put(JSONObject().apply {
@@ -1159,6 +1166,21 @@ $staticAccounts$memBlock$carryBlock
                 required = listOf("topic", "summary")
             ))
         }
+        if (includePersonalMemoTool) {
+            put(toolDef(
+                name = "get_personal_memo",
+                desc = "查阅用户同步到云端的个人备忘录（活跃待办）与各项目页待办正文，支持关键词搜索",
+                props = JSONObject().apply {
+                    put("query", JSONObject().apply { put("type", "string"); put("description", "可选：关键词筛选") })
+                    put("scope", JSONObject().apply {
+                        put("type", "string")
+                        put("enum", JSONArray(listOf("all", "memo", "projects")))
+                        put("description", "查询范围：all=全部（默认），memo=仅个人备忘录，projects=仅项目页待办")
+                    })
+                },
+                required = emptyList()
+            ))
+        }
         put(toolDef(
             name = "propose_entries",
             desc = "向用户提交 1 笔或多笔结构化记账草稿卡片，由用户核对后一键确认入账",
@@ -1215,6 +1237,7 @@ $staticAccounts$memBlock$carryBlock
         onMemoryMutated: (() -> Unit)?,
         onAskBigJingjing: (suspend (topic: String, question: String, context: String) -> String)?,
         onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)?,
+        onReadPersonalMemo: (suspend (query: String, scope: String) -> String)?,
         outDrafts: MutableList<AiDraftEntry>
     ): String {
         return when (name) {
@@ -1467,6 +1490,17 @@ $staticAccounts$memBlock$carryBlock
                     JSONObject().apply {
                         put("ok", false)
                         put("error", err.message ?: "同步给大鲸鲸失败")
+                    }.toString()
+                }
+            }
+            "get_personal_memo" -> {
+                val reader = onReadPersonalMemo ?: return """{"error":"当前未连接个人备忘录服务"}"""
+                val query = args.optString("query").trim()
+                val scope = args.optString("scope", "all").trim().lowercase()
+                runCatching { reader(query, scope) }.getOrElse { err ->
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("error", err.message ?: "读取个人备忘录失败")
                     }.toString()
                 }
             }

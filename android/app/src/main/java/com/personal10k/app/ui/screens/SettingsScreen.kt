@@ -99,6 +99,7 @@ fun SettingsScreen(
     onToggleHubRealtimeBg: (Boolean) -> Unit,
     onOpenAccountOrder: () -> Unit,
     onOpenAiSettings: () -> Unit,
+    onOpenPersonalMemo: () -> Unit = {},
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdateSheet: () -> Unit,
@@ -279,9 +280,12 @@ fun SettingsScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.brand_avatar),
-                    contentDescription = "个人头像",
+                    contentDescription = "个人备忘",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(56.dp).clip(CircleShape)
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenPersonalMemo)
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(

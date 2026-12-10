@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,8 +93,10 @@ fun BigJingjingHubScreen(
     memorySnapshot: HubMemorySnapshotDto?,
     isLoading: Boolean,
     isReflecting: Boolean,
+    isRunningSelfTask: Boolean = false,
     onRefresh: () -> Unit,
     onTriggerReflect: () -> Unit,
+    onRunSelfTask: (String) -> Unit = {},
     onSendTestPush: () -> Unit,
     onSwitchToLittle: () -> Unit,
     onBack: () -> Unit
@@ -406,6 +409,115 @@ fun BigJingjingHubScreen(
                 }
 
                 else -> {
+                    // Online status of peer companions (Aji / Little Jingjing)
+                    val peers = memorySnapshot?.peers.orEmpty()
+                    if (peers.isNotEmpty()) {
+                        Column {
+                            AppleSectionHeader("跨端搭档")
+                            AppleCard(cornerRadius = 18.dp, padding = 14.dp) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    listOf("aji" to "阿霁（本机）", "little_jingjing" to "小鲸鲸（手机）").forEach { (pid, label) ->
+                                        val online = peers[pid]?.online == true
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (online) palette.positive.copy(alpha = 0.11f) else palette.well)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (online) palette.positive else palette.ink3)
+                                            )
+                                            Text(
+                                                text = "$label · ${if (online) "在线" else "离线"}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (online) palette.positive else palette.ink2,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Big Jingjing's own autonomous self-tasks (free-will schedule)
+                    val selfTasks = memorySnapshot?.selfTasks.orEmpty()
+                    if (selfTasks.isNotEmpty()) {
+                        Column {
+                            AppleSectionHeader("大鲸鲸的自主日程 (${selfTasks.size})")
+                            AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+                                selfTasks.forEachIndexed { idx, t ->
+                                    val scheduleLabel = when (t.scheduleType) {
+                                        "daily" -> "每天 ${t.scheduleValue}"
+                                        "interval_hours" -> "每 ${t.scheduleValue} 小时"
+                                        else -> "单次"
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = t.title,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.ink
+                                                )
+                                                Text(
+                                                    text = "$scheduleLabel · ${if (t.status == "active") "启用" else t.status}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.accent
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onRunSelfTask(t.id) },
+                                                enabled = !isRunningSelfTask,
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                if (isRunningSelfTask) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                                } else {
+                                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "立即执行", tint = palette.accent, modifier = Modifier.size(20.dp))
+                                                }
+                                            }
+                                        }
+                                        Text(t.intent, style = MaterialTheme.typography.bodySmall, color = palette.ink2)
+                                        if (t.lastOutcome.isNotBlank()) {
+                                            Text(
+                                                text = "上次心得：${t.lastOutcome}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.ink3,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (idx < selfTasks.lastIndex) {
+                                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = palette.border)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     val reminders = memorySnapshot?.reminders.orEmpty()
                     if (reminders.isNotEmpty()) {
                         Column {
