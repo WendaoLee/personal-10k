@@ -5,8 +5,10 @@ import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
 import com.personal10k.app.data.remote.MobileSnapshotDto
 import com.personal10k.app.data.security.AiConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
@@ -20,6 +22,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
+import java.net.URI
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
@@ -496,59 +499,35 @@ class DeepSeekClient {
         val allReasoning = StringBuilder()
         val allCitations = LinkedHashMap<String, AiCitation>()
         var finalContent = ""
-        var useServerWebTools = enableWebSearch && isDeepSeek
+        val canWebSearch = enableWebSearch && isDeepSeek
+        val toolsSchema = buildToolsSchema(
+            includeWebTools = canWebSearch,
+            includeBigJingjingTools = onAskBigJingjing != null,
+            includePersonalMemoTool = onReadPersonalMemo != null
+        )
 
         val url = "${normalizeBase(config.baseUrl)}/chat/completions"
 
-        for (round in 0 until 6) {
+        for (round in 0 until 8) {
             val statusLabel = when {
                 round == 0 && hasImages -> "正在识别截图..."
-                round == 0 && useServerWebTools -> "正在分析（可联网）..."
                 round == 0 && useThinking -> "正在深度思考..."
                 round == 0 -> "正在思考..."
                 else -> "正在整理结果..."
             }
             onProgress(allReasoning.toString(), finalContent, statusLabel)
 
-            val streamResult = try {
-                executeStreamingRound(
-                    url = url,
-                    apiKey = config.apiKey.trim(),
-                    model = model,
-                    messages = messages,
-                    tools = buildToolsSchema(
-                        includeServerWebTools = useServerWebTools,
-                        includeBigJingjingTools = onAskBigJingjing != null,
-                        includePersonalMemoTool = onReadPersonalMemo != null
-                    ),
-                    isDeepSeek = isDeepSeek,
-                    useThinking = useThinking,
-                    priorReasoning = allReasoning.toString(),
-                    onDelta = onProgress
-                )
-            } catch (e: IOException) {
-                // Graceful fallback if endpoint rejects mixing built-in web search with function tools
-                if (useServerWebTools && (e.message?.contains("400") == true || e.message?.contains("tool", ignoreCase = true) == true)) {
-                    useServerWebTools = false
-                    executeStreamingRound(
-                        url = url,
-                        apiKey = config.apiKey.trim(),
-                        model = model,
-                        messages = messages,
-                        tools = buildToolsSchema(
-                            includeServerWebTools = false,
-                            includeBigJingjingTools = onAskBigJingjing != null,
-                            includePersonalMemoTool = onReadPersonalMemo != null
-                        ),
-                        isDeepSeek = isDeepSeek,
-                        useThinking = useThinking,
-                        priorReasoning = allReasoning.toString(),
-                        onDelta = onProgress
-                    )
-                } else {
-                    throw e
-                }
-            }
+            val streamResult = executeStreamingRound(
+                url = url,
+                apiKey = config.apiKey.trim(),
+                model = model,
+                messages = messages,
+                tools = toolsSchema,
+                isDeepSeek = isDeepSeek,
+                useThinking = useThinking,
+                priorReasoning = allReasoning.toString(),
+                onDelta = onProgress
+            )
 
             if (streamResult.reasoning.isNotEmpty()) {
                 if (allReasoning.isNotEmpty()) allReasoning.append("\n\n")
@@ -582,6 +561,11 @@ class DeepSeekClient {
                 val args = runCatching { JSONObject(argsRaw) }.getOrDefault(JSONObject())
 
                 val toolStatus = when (fnName) {
+                    "web_search" -> {
+                        val qPreview = args.optString("query").trim().take(16)
+                        if (qPreview.isNotEmpty()) "正在联网搜索「$qPreview」..." else "正在联网搜索..."
+                    }
+                    "read_url" -> "正在读取网页内容..."
                     "get_financial_summary" -> "正在读取财报摘要..."
                     "get_account_balances" -> "正在核对账户余额..."
                     "search_transactions" -> "正在检索本地流水..."
@@ -603,6 +587,8 @@ class DeepSeekClient {
                 val toolResult = executeLocalTool(
                     name = fnName,
                     args = args,
+                    config = config,
+                    userQuestion = userText,
                     snapshot = snapshot,
                     accounts = accounts,
                     syncedTxs = syncedTxs,
@@ -613,7 +599,8 @@ class DeepSeekClient {
                     onAskBigJingjing = onAskBigJingjing,
                     onReportToBigJingjing = onReportToBigJingjing,
                     onReadPersonalMemo = onReadPersonalMemo,
-                    outDrafts = proposedDrafts
+                    outDrafts = proposedDrafts,
+                    outCitations = allCitations
                 )
                 messages.put(JSONObject().apply {
                     put("role", "tool")
@@ -993,7 +980,7 @@ $transcript
 - 询问余额、消费统计、核对账单或查重时，先调用本地查询工具拿到真实数据再回答；凡涉及计算务必逐项验算，避免算错账。
 - 你拥有本地+云端同步的四层长期记忆库（核心人格与经历记忆会每轮自动注入，相关历史事实与 Wiki 目录也会自动召回）。遇到需要深入翻查过往细节时，优先调用 memory_search / wiki_read / conversation_search / conversation_read。
 - 当用户纠正你的错误（如算错账、归错科目、漏算余额）、约定你的说话习惯或明确要求「记住这个」时，立刻在当轮调用 memory_remember 将教训或约定写入长期记忆，并真诚记住不重犯；若是长篇专题/规划结论，可调用 wiki_patch 沉淀到 Wiki。
-- 询问实时市场行情、最新税法、理财产品利率或链接内容时，可调用联网搜索/网页读取工具查证。
+- 当工具列表中包含 web_search / read_url（联网搜索开启）且问题涉及实时行情、最新利率、税法政策、新闻资讯、商品价格或用户发来的链接时，务必先调用 web_search 或 read_url 查证后再作答，不要凭旧记忆猜测。
 - 你有一位在云端 24x7 运行的姐姐「大鲸鲸」，她负责统筹用户在电脑/飞书等其他终端的进展、维护跨端长期认知与云端定时提醒。当用户问起电脑/飞书进度、要设定云端定时提醒、想听听姐姐的看法或明确让你找大鲸鲸商量时，直接调用 ask_big_jingjing 与她对话；当你完成重要财务复盘、发现异常开支风险或用户让你把某件事同步给大鲸鲸时，调用 report_to_big_jingjing 向她汇报。
 - 当用户问起自己的个人备忘录、临时待办或项目待办清单时，可调用 get_personal_memo 直接查阅同步的个人备忘录。
 - 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。
@@ -1011,19 +998,41 @@ $staticAccounts$memBlock$carryBlock
     }
 
     private fun buildToolsSchema(
-        includeServerWebTools: Boolean,
+        includeWebTools: Boolean,
         includeBigJingjingTools: Boolean = false,
         includePersonalMemoTool: Boolean = false
     ): JSONArray = JSONArray().apply {
-        if (includeServerWebTools) {
-            put(JSONObject().apply {
-                put("type", "deepseek_web_search")
-                put("name", "deepseek_web_search")
-            })
-            put(JSONObject().apply {
-                put("type", "deepseek_read_url")
-                put("name", "deepseek_read_url")
-            })
+        if (includeWebTools) {
+            put(toolDef(
+                name = "web_search",
+                desc = "使用 DeepSeek 官方搜索引擎联网搜索实时网页资讯、最新市场行情、基金/股票/汇率/理财利率、税法政策或商品信息。支持 site:、-site:、lang:、after:、before: 及引号精确匹配。",
+                props = JSONObject().apply {
+                    put("query", JSONObject().apply {
+                        put("type", "string")
+                        put("description", "简洁精准的搜索关键词（1~128字符，可加年份或 site: 限定）")
+                    })
+                    put("count", JSONObject().apply {
+                        put("type", "integer")
+                        put("description", "返回结果条数（1~10，默认 6）")
+                    })
+                    put("need_content", JSONObject().apply {
+                        put("type", "boolean")
+                        put("description", "是否附带网页正文片段（默认 false，返回的 summary 摘要通常已足够）")
+                    })
+                },
+                required = listOf("query")
+            ))
+            put(toolDef(
+                name = "read_url",
+                desc = "使用 DeepSeek Fetch API 读取指定 HTTP/HTTPS 网页的正文内容（返回干净的 Markdown 文本），适合阅读用户发来的链接或深入核查搜索结果的原文细节。",
+                props = JSONObject().apply {
+                    put("url", JSONObject().apply {
+                        put("type", "string")
+                        put("description", "完整网页地址（http:// 或 https:// 开头）")
+                    })
+                },
+                required = listOf("url")
+            ))
         }
         put(toolDef(
             name = "get_financial_summary",
@@ -1228,6 +1237,8 @@ $staticAccounts$memBlock$carryBlock
     private suspend fun executeLocalTool(
         name: String,
         args: JSONObject,
+        config: AiConfig,
+        userQuestion: String,
         snapshot: MobileSnapshotDto?,
         accounts: List<AccountCacheEntity>,
         syncedTxs: List<SyncedTxEntity>,
@@ -1238,9 +1249,23 @@ $staticAccounts$memBlock$carryBlock
         onAskBigJingjing: (suspend (topic: String, question: String, context: String) -> String)?,
         onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)?,
         onReadPersonalMemo: (suspend (query: String, scope: String) -> String)?,
-        outDrafts: MutableList<AiDraftEntry>
+        outDrafts: MutableList<AiDraftEntry>,
+        outCitations: LinkedHashMap<String, AiCitation>
     ): String {
         return when (name) {
+            "web_search" -> executeDeepSeekWebSearch(
+                config = config,
+                query = args.optString("query"),
+                count = args.optInt("count", 6),
+                needContent = args.optBoolean("need_content", false),
+                oriQuestion = userQuestion,
+                outCitations = outCitations
+            )
+            "read_url" -> executeDeepSeekReadUrl(
+                config = config,
+                rawUrl = args.optString("url"),
+                outCitations = outCitations
+            )
             "get_financial_summary" -> {
                 if (snapshot == null) return """{"error":"暂无本地财报快照，请先下拉刷新同步"}"""
                 val k = snapshot.kpis
@@ -1516,6 +1541,190 @@ $staticAccounts$memBlock$carryBlock
             }
             else -> """{"error":"未知工具: $name"}"""
         }
+    }
+
+    /**
+     * DeepSeek official standalone Search API: POST /v1/tools/search.
+     * Built for agentic tool-calling loops alongside custom function tools (unlike server-side
+     * `deepseek_web_search`, which cannot be mixed with custom tools on `/chat/completions`).
+     */
+    private suspend fun executeDeepSeekWebSearch(
+        config: AiConfig,
+        query: String,
+        count: Int,
+        needContent: Boolean,
+        oriQuestion: String,
+        outCitations: LinkedHashMap<String, AiCitation>
+    ): String {
+        val cleanQuery = query.trim().take(128)
+        if (cleanQuery.isEmpty()) return """{"ok":false,"error":"query 不能为空"}"""
+        val clampedCount = count.coerceIn(1, 10)
+        val payload = JSONObject().apply {
+            put("query", cleanQuery)
+            put("count", clampedCount)
+            put("need_content", needContent)
+            val cleanOri = oriQuestion.trim().take(128)
+            if (cleanOri.isNotEmpty()) put("ori_question", cleanOri)
+        }
+        val url = toolEndpoint(config.baseUrl, "search")
+        return try {
+            val (code, rawBody) = postJsonWithRetry(url, config.apiKey.trim(), payload)
+            if (code !in 200..299) {
+                val msg = extractApiError(rawBody, "联网搜索请求失败 (HTTP $code)")
+                JSONObject().apply {
+                    put("ok", false)
+                    put("status", code)
+                    put("error", msg)
+                }.toString()
+            } else {
+                val parsed = JSONObject(rawBody)
+                val rawResults = parsed.optJSONArray("results") ?: JSONArray()
+                val formatted = JSONArray()
+                for (i in 0 until rawResults.length()) {
+                    val item = rawResults.optJSONObject(i) ?: continue
+                    val title = if (item.isNull("title")) "" else item.optString("title").trim()
+                    val resUrl = if (item.isNull("url")) "" else item.optString("url").trim()
+                    val siteName = if (item.isNull("site_name")) "" else item.optString("site_name").trim()
+                    val date = if (item.isNull("date")) "" else item.optString("date").trim()
+                    val summary = if (item.isNull("summary")) "" else item.optString("summary").trim()
+                    val snippet = if (item.isNull("snippet")) "" else item.optString("snippet").trim()
+                    val score = item.optDouble("rerank_score", 0.0)
+                    val authority = item.optInt("authority", -1)
+
+                    if (resUrl.isNotBlank() && outCitations.size < 8 && !outCitations.containsKey(resUrl)) {
+                        val citTitle = title.ifBlank { siteName.ifBlank { resUrl } }
+                        outCitations[resUrl] = AiCitation(title = citTitle, url = resUrl)
+                    }
+
+                    formatted.put(JSONObject().apply {
+                        put("title", title)
+                        put("url", resUrl)
+                        if (siteName.isNotBlank()) put("site_name", siteName)
+                        if (date.isNotBlank()) put("date", date)
+                        put("rerank_score", Math.round(score * 100.0) / 100.0)
+                        if (authority >= 0) put("authority", authority)
+                        put("summary", summary.ifBlank { snippet }.take(900))
+                        if (needContent && !item.isNull("content")) {
+                            val content = item.optString("content").trim()
+                            if (content.isNotBlank()) put("content", content.take(3000))
+                        }
+                    })
+                }
+                JSONObject().apply {
+                    put("ok", true)
+                    put("query", cleanQuery)
+                    put("count", formatted.length())
+                    put("results", formatted)
+                }.toString()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", err.message ?: "联网搜索网络异常")
+            }.toString()
+        }
+    }
+
+    /** DeepSeek official standalone Fetch API: POST /v1/tools/fetch (returns page Markdown). */
+    private suspend fun executeDeepSeekReadUrl(
+        config: AiConfig,
+        rawUrl: String,
+        outCitations: LinkedHashMap<String, AiCitation>
+    ): String {
+        val targetUrl = rawUrl.trim()
+        if (targetUrl.isEmpty() || targetUrl.length > 8192) {
+            return """{"ok":false,"error":"无效的网页 URL"}"""
+        }
+        val validUri = runCatching {
+            val u = URI(targetUrl)
+            val schemeOk = u.scheme.equals("http", ignoreCase = true) || u.scheme.equals("https", ignoreCase = true)
+            schemeOk && !u.host.isNullOrBlank() && u.userInfo == null
+        }.getOrDefault(false)
+        if (!validUri) {
+            return """{"ok":false,"error":"仅支持无鉴权信息的 http/https 完整链接"}"""
+        }
+
+        val endpoint = toolEndpoint(config.baseUrl, "fetch")
+        val payload = JSONObject().put("url", targetUrl)
+        return try {
+            val (code, rawBody) = postJsonWithRetry(endpoint, config.apiKey.trim(), payload)
+            if (code !in 200..299) {
+                val hint = when (code) {
+                    403 -> "目标网页受安全策略限制无法读取"
+                    404 -> "未能从该链接提取到有效网页正文（页面不可访问或无正文）"
+                    402 -> "DeepSeek 账户余额不足，请先充值"
+                    else -> extractApiError(rawBody, "网页读取失败 (HTTP $code)")
+                }
+                JSONObject().apply {
+                    put("ok", false)
+                    put("status", code)
+                    put("url", targetUrl)
+                    put("error", hint)
+                }.toString()
+            } else {
+                val parsed = JSONObject(rawBody)
+                val title = if (parsed.isNull("title")) "" else parsed.optString("title").trim()
+                val fullContent = if (parsed.isNull("content")) "" else parsed.optString("content").trim()
+                if (outCitations.size < 8 && !outCitations.containsKey(targetUrl)) {
+                    outCitations[targetUrl] = AiCitation(title = title.ifBlank { targetUrl }, url = targetUrl)
+                }
+                val maxChars = 12_000
+                val truncated = fullContent.length > maxChars
+                JSONObject().apply {
+                    put("ok", true)
+                    put("url", targetUrl)
+                    put("title", title)
+                    put("content", fullContent.take(maxChars))
+                    if (truncated) put("truncated", true)
+                }.toString()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("url", targetUrl)
+                put("error", err.message ?: "网页读取网络异常")
+            }.toString()
+        }
+    }
+
+    /** Executes an idempotent JSON POST with 1 transient retry on HTTP 408/429/5xx per DeepSeek spec. */
+    private suspend fun postJsonWithRetry(
+        url: String,
+        apiKey: String,
+        payload: JSONObject
+    ): Pair<Int, String> {
+        val bodyStr = payload.toString()
+        var lastCode = 0
+        var lastBody = ""
+        for (attempt in 0..1) {
+            currentCoroutineContext().ensureActive()
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Accept", "application/json")
+                .post(bodyStr.toRequestBody(jsonMedia))
+                .build()
+            val call = client.newCall(req)
+            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            try {
+                call.execute().use { resp ->
+                    lastCode = resp.code
+                    lastBody = resp.body?.string().orEmpty()
+                }
+            } finally {
+                cancelHandle.dispose()
+            }
+            val retryable = lastCode == 408 || lastCode == 429 || lastCode in 500..599
+            if (!retryable || attempt == 1) break
+            delay(700L)
+        }
+        return lastCode to lastBody
     }
 
     private fun parseAndValidateDrafts(
