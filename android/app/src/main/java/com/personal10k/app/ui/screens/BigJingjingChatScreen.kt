@@ -1,15 +1,25 @@
 package com.personal10k.app.ui.screens
 
 import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,25 +52,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.MicNone
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,10 +81,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -81,14 +97,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.personal10k.app.R
-import com.personal10k.app.data.ai.HubHealthDto
-import com.personal10k.app.data.ai.HubMemorySnapshotDto
+import com.personal10k.app.data.ai.AttachedDocument
+import com.personal10k.app.data.ai.EncodedImage
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.ui.components.MarkdownText
-import com.personal10k.app.ui.theme.AppleCard
 import com.personal10k.app.ui.theme.LocalP10kPalette
+import kotlinx.coroutines.delay
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -101,34 +120,71 @@ fun BigJingjingChatScreen(
     messages: List<HubMessageDto>,
     streamingText: String,
     statusNote: String?,
+    pendingImages: List<EncodedImage>,
+    pendingDocs: List<AttachedDocument>,
+    isOcringDoc: Boolean,
     isSending: Boolean,
     isLoading: Boolean,
-    health: HubHealthDto?,
-    memorySnapshot: HubMemorySnapshotDto?,
+    isRecordingVoice: Boolean,
+    isTranscribingVoice: Boolean,
+    onAttachUris: (List<Uri>) -> Unit,
+    onRemovePendingImage: (String) -> Unit,
+    onAttachDocument: (Uri) -> Unit,
+    onRemovePendingDoc: (String) -> Unit,
+    onStartVoice: () -> Unit,
+    onStopVoiceAndSend: () -> Unit,
+    onCancelVoice: () -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onNewTopic: () -> Unit,
-    onRefresh: () -> Unit,
-    onLoadMemory: () -> Unit,
     onSendTestPush: () -> Unit,
+    onOpenHubPage: () -> Unit,
     onSwitchToLittle: () -> Unit,
     onBack: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
 
     var inputText by remember { mutableStateOf("") }
-    var showHubSheet by remember { mutableStateOf(false) }
+    var isVoiceMode by remember { mutableStateOf(false) }
+    var isCancellingVoice by remember { mutableStateOf(false) }
+    var voiceElapsedSec by remember { mutableIntStateOf(0) }
+    var showAttachSheet by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            HubNotificationHelper.ensureChannels(context)
-        }
+        if (granted) HubNotificationHelper.ensureChannels(context)
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) isVoiceMode = true
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
+    ) { uris ->
+        if (uris.isNotEmpty()) onAttachUris(uris)
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val u = pendingCameraUri
+        if (ok && u != null) onAttachUris(listOf(u))
+    }
+
+    val docPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onAttachDocument(uri)
     }
 
     LaunchedEffect(Unit) {
@@ -137,6 +193,43 @@ fun BigJingjingChatScreen(
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            voiceElapsedSec = 0
+            while (true) {
+                delay(1000L)
+                voiceElapsedSec += 1
+            }
+        } else {
+            voiceElapsedSec = 0
+            isCancellingVoice = false
+        }
+    }
+
+    fun toggleVoiceMode() {
+        if (isVoiceMode) {
+            isVoiceMode = false
+        } else {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                isVoiceMode = true
+            } else {
+                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    fun launchCamera() {
+        val dir = File(context.cacheDir, "hub_camera").apply { mkdirs() }
+        val file = File(dir, "cap_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        pendingCameraUri = uri
+        cameraLauncher.launch(uri)
     }
 
     val safeSendTestPush: () -> Unit = {
@@ -148,7 +241,15 @@ fun BigJingjingChatScreen(
         onSendTestPush()
     }
 
+    val latestIsSending by rememberUpdatedState(isSending)
+    val latestIsTranscribing by rememberUpdatedState(isTranscribingVoice)
+    val latestOnStartVoice by rememberUpdatedState(onStartVoice)
+    val latestOnStopVoiceAndSend by rememberUpdatedState(onStopVoiceAndSend)
+    val latestOnCancelVoice by rememberUpdatedState(onCancelVoice)
+    val cancelThresholdPx = with(density) { 64.dp.toPx() }
+
     val chatBg = if (palette.isDark) Color(0xFF0A0C12) else Color(0xFFF6F8FC)
+    val softFill = if (palette.isDark) Color(0xFF151924) else Color(0xFFEDF0F7)
     val hairline = palette.border.copy(alpha = if (palette.isDark) 0.55f else 0.72f)
     val userBubbleBg = if (palette.isDark) Color(0xFF1A2945) else Color(0xFFE7F0FF)
     val cardBg = if (palette.isDark) Color(0xFF141824) else Color.White
@@ -163,19 +264,39 @@ fun BigJingjingChatScreen(
         }
     }
 
-    if (showHubSheet) {
-        LaunchedEffect(Unit) { onLoadMemory() }
-        BigJingjingStatusSheet(
-            health = health,
-            memorySnapshot = memorySnapshot,
-            onRefresh = onRefresh,
-            onSendTestPush = safeSendTestPush,
-            onSwitchToLittle = {
-                showHubSheet = false
-                onSwitchToLittle()
-            },
-            onDismiss = { showHubSheet = false }
-        )
+    if (showAttachSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAttachSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.canvas
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HubAttachRow(Icons.Rounded.PhotoLibrary, "从相册选择图片", cardBg) {
+                    showAttachSheet = false
+                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                HubAttachRow(Icons.Rounded.PhotoCamera, "拍摄照片", cardBg) {
+                    showAttachSheet = false
+                    launchCamera()
+                }
+                HubAttachRow(Icons.Rounded.Description, "选择 PDF / Word 文档", cardBg) {
+                    showAttachSheet = false
+                    docPicker.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        )
+                    )
+                }
+            }
+        }
     }
 
     Column(
@@ -213,7 +334,7 @@ fun BigJingjingChatScreen(
                             .combinedClickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = { showHubSheet = true },
+                                onClick = onOpenHubPage,
                                 onLongClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onSwitchToLittle()
@@ -233,7 +354,7 @@ fun BigJingjingChatScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         HubStarterButton("汇总最近各端同步的进展") { onSend("请汇总最近各端同步给你的进展和未完成事项") }
-                        HubStarterButton("检查云端记忆与 Wiki") { onSend("请简述你当前记住的关键事项和最新 Wiki 摘要") }
+                        HubStarterButton("看看你的自我认知成长录") { onOpenHubPage() }
                         HubStarterButton("测试一条手机主动推送") { safeSendTestPush() }
                     }
                 }
@@ -271,7 +392,7 @@ fun BigJingjingChatScreen(
                 }
             }
 
-            // Soft borderless top fade scrim (matches Little Jingjing floating rhythm)
+            // Soft borderless top fade scrim
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -289,7 +410,7 @@ fun BigJingjingChatScreen(
                     )
             )
 
-            // Borderless Floating Header: Back | Enlarged Big Jingjing Avatar (tap=status, long-press=switch) | New Topic
+            // Borderless Floating Header: Back | Enlarged Big Jingjing Avatar (tap=full-screen hub, long-press=switch) | New Topic
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -330,7 +451,7 @@ fun BigJingjingChatScreen(
                         .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { showHubSheet = true },
+                            onClick = onOpenHubPage,
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onSwitchToLittle()
@@ -376,85 +497,293 @@ fun BigJingjingChatScreen(
                     }
                 }
             }
+
+            // Reuse exact Little Jingjing floating voice waveform HUD
+            AnimatedVisibility(
+                visible = isRecordingVoice || isTranscribingVoice,
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 14.dp)
+            ) {
+                VoiceOverlayHud(
+                    isTranscribing = isTranscribingVoice,
+                    isCancelling = isCancellingVoice,
+                    elapsedSec = voiceElapsedSec
+                )
+            }
         }
 
-        // Bottom Capsule Composer
-        Row(
+        // Bottom Dock: Pending Attachments + Seamless Voice/Image/Text Capsule
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(chatBg)
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Bottom
+                .padding(horizontal = 12.dp)
+                .padding(top = 6.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (pendingImages.isNotEmpty() || pendingDocs.isNotEmpty() || isOcringDoc) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    pendingImages.forEach { img ->
+                        Box(modifier = Modifier.size(56.dp)) {
+                            Image(
+                                bitmap = img.preview.asImageBitmap(),
+                                contentDescription = "待发送图片",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(0.5.dp, hairline, RoundedCornerShape(10.dp))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .clickable { onRemovePendingImage(img.id) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "移除", tint = Color.White, modifier = Modifier.size(11.dp))
+                            }
+                        }
+                    }
+
+                    pendingDocs.forEach { doc ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(softFill)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Description, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = doc.fileName,
+                                fontSize = 12.sp,
+                                color = palette.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 140.dp)
+                            )
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "移除文档",
+                                tint = palette.ink3,
+                                modifier = Modifier.size(14.dp).clickable { onRemovePendingDoc(doc.id) }
+                            )
+                        }
+                    }
+
+                    if (isOcringDoc) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(softFill)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = palette.accent)
+                            Text("解析文档中…", fontSize = 12.sp, color = palette.ink2)
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
                     .background(cardBg)
                     .border(0.75.dp, hairline, RoundedCornerShape(24.dp))
-                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 6.dp)
-                ) {
-                    if (inputText.isEmpty()) {
-                        Text(
-                            text = "问大鲸鲸…",
-                            color = palette.ink3,
-                            fontSize = 15.sp
-                        )
-                    }
-                    BasicTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        textStyle = TextStyle(
-                            color = palette.ink,
-                            fontSize = 15.sp,
-                            lineHeight = 21.sp
-                        ),
-                        cursorBrush = SolidColor(palette.accent),
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                val canSend = inputText.isNotBlank() && !isSending
                 Box(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(
-                            when {
-                                isSending -> palette.ink
-                                canSend -> palette.accent
-                                else -> palette.well
-                            }
-                        )
-                        .clickable(enabled = isSending || canSend) {
-                            if (isSending) {
-                                onStop()
-                            } else {
-                                val text = inputText.trim()
-                                inputText = ""
-                                onSend(text)
-                            }
+                        .clickable(enabled = !isSending && !isRecordingVoice) { showAttachSheet = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "添加图片或文档",
+                        tint = palette.ink2,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !isRecordingVoice && !isTranscribingVoice) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            toggleVoiceMode()
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (isSending) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-                        contentDescription = if (isSending) "停止" else "发送",
-                        tint = if (isSending || canSend) Color.White else palette.ink3,
-                        modifier = Modifier.size(18.dp)
+                        imageVector = if (isVoiceMode) Icons.Rounded.Keyboard else Icons.Rounded.MicNone,
+                        contentDescription = if (isVoiceMode) "切换键盘" else "切换语音",
+                        tint = if (isVoiceMode) palette.accent else palette.ink2,
+                        modifier = Modifier.size(20.dp)
                     )
+                }
+
+                if (isVoiceMode) {
+                    val holdBg = when {
+                        isCancellingVoice -> palette.negative.copy(alpha = 0.14f)
+                        isRecordingVoice -> palette.accentSoft
+                        else -> softFill
+                    }
+                    val holdText = when {
+                        isTranscribingVoice -> "正在识别语音…"
+                        isCancellingVoice -> "松开取消"
+                        isRecordingVoice -> "松开发送 · 上滑取消"
+                        else -> "按住 说话"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(19.dp))
+                            .background(holdBg)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (latestIsSending || latestIsTranscribing) return@awaitEachGesture
+                                    val startY = down.position.y
+                                    var cancelled = false
+                                    isCancellingVoice = false
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestOnStartVoice()
+
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                            ?: event.changes.firstOrNull()
+                                        if (change == null || !change.pressed) {
+                                            if (cancelled) latestOnCancelVoice()
+                                            else latestOnStopVoiceAndSend()
+                                            isCancellingVoice = false
+                                            break
+                                        }
+                                        val nowCancelled = (startY - change.position.y) > cancelThresholdPx
+                                        if (nowCancelled != cancelled) {
+                                            cancelled = nowCancelled
+                                            isCancellingVoice = nowCancelled
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = holdText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isCancellingVoice) palette.negative else palette.ink
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                    ) {
+                        if (inputText.isEmpty()) {
+                            Text(
+                                text = "问大鲸鲸…",
+                                color = palette.ink3,
+                                fontSize = 15.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            textStyle = TextStyle(
+                                color = palette.ink,
+                                fontSize = 15.sp,
+                                lineHeight = 21.sp
+                            ),
+                            cursorBrush = SolidColor(palette.accent),
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                val hasContent = inputText.isNotBlank() || pendingImages.isNotEmpty() || pendingDocs.isNotEmpty()
+                val canSend = hasContent && !isSending && !isOcringDoc && !isTranscribingVoice
+                if (!isVoiceMode || isSending || hasContent) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isSending -> palette.ink
+                                    canSend -> palette.accent
+                                    else -> palette.well
+                                }
+                            )
+                            .clickable(enabled = isSending || canSend) {
+                                if (isSending) {
+                                    onStop()
+                                } else {
+                                    val text = inputText.trim()
+                                    inputText = ""
+                                    onSend(text)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isSending) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                            contentDescription = if (isSending) "停止" else "发送",
+                            tint = if (isSending || canSend) Color.White else palette.ink3,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HubAttachRow(icon: ImageVector, label: String, bg: Color, onClick: () -> Unit) {
+    val palette = LocalP10kPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(21.dp))
+        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.ink)
     }
 }
 
@@ -692,110 +1021,6 @@ private fun HubStreamingCard(
                     .padding(14.dp)
             ) {
                 MarkdownText(markdown = text, textColor = palette.ink)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun BigJingjingStatusSheet(
-    health: HubHealthDto?,
-    memorySnapshot: HubMemorySnapshotDto?,
-    onRefresh: () -> Unit,
-    onSendTestPush: () -> Unit,
-    onSwitchToLittle: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val palette = LocalP10kPalette.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = palette.canvas
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.avatar_big_jingjing),
-                    contentDescription = "大鲸鲸",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(54.dp).clip(CircleShape)
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("大鲸鲸", style = MaterialTheme.typography.titleMedium, color = palette.ink)
-                    val statusLine = when {
-                        health == null -> "未连接云端"
-                        health.ok && health.agyInstalled -> "云端在线 · 跨端记录 ${health.contextReportCount} 条"
-                        else -> "云端服务异常"
-                    }
-                    Text(statusLine, style = MaterialTheme.typography.bodySmall, color = palette.ink2)
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("刷新")
-                }
-                OutlinedButton(
-                    onClick = onSendTestPush,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("测试推送")
-                }
-            }
-
-            if (memorySnapshot != null && (memorySnapshot.sections.isNotEmpty() || memorySnapshot.wikiPages.isNotEmpty())) {
-                AppleCard(cornerRadius = 16.dp, padding = 14.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("云端记忆", style = MaterialTheme.typography.titleSmall, color = palette.ink)
-                        memorySnapshot.sections.entries.take(5).forEach { (sec, items) ->
-                            Text(
-                                text = "$sec · ${items.take(2).joinToString("；")}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.ink2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (memorySnapshot.wikiPages.isNotEmpty()) {
-                            HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-                            Text(
-                                text = "Wiki 页面 (${memorySnapshot.wikiPages.size})：" +
-                                    memorySnapshot.wikiPages.take(4).joinToString("、") { it.title },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.ink2
-                            )
-                        }
-                    }
-                }
-            }
-
-            Button(
-                onClick = onSwitchToLittle,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text("切换回鲸鲸", fontWeight = FontWeight.SemiBold)
             }
         }
     }

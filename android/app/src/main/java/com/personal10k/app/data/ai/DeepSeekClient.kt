@@ -380,6 +380,8 @@ class DeepSeekClient {
         syncedTxs: List<SyncedTxEntity>,
         unsynced: List<PendingEntryEntity>,
         userMemoryPrompt: String = "",
+        carryOverSummaryBlock: String = "",
+        carryOverMessages: List<AiChatMessage> = emptyList(),
         autoRecallPrompt: String = "",
         memoryStore: AiMemoryStore? = null,
         currentSessionId: String? = null,
@@ -403,12 +405,20 @@ class DeepSeekClient {
         val messages = JSONArray()
         messages.put(JSONObject().apply {
             put("role", "system")
-            put("content", buildCacheFriendlySystemPrompt(snapshot, accounts, userMemoryPrompt))
+            put("content", buildCacheFriendlySystemPrompt(snapshot, accounts, userMemoryPrompt, carryOverSummaryBlock))
         })
 
-        // Include recent clean text history (keep images out of old turns to save tokens & allow text-only Pro models)
-        for (msg in history.takeLast(10)) {
-            if (msg.isError || msg.isStreaming) continue
+        // Append-only context: fixed tail exchanges from the immediately preceding session (frozen for this session)
+        // followed by ALL clean messages in the current session (auto-rolled over at 12 turns for KV cache hits).
+        val combinedHistory = buildList {
+            for (cm in carryOverMessages) {
+                if (!cm.isError && !cm.isStreaming) add(cm)
+            }
+            for (hm in history) {
+                if (!hm.isError && !hm.isStreaming) add(hm)
+            }
+        }
+        for (msg in combinedHistory) {
             val textBody = buildString {
                 if (msg.role == "user" && msg.imagePreviews.isNotEmpty()) {
                     append("[附带 ${msg.imagePreviews.size} 张账单截图] ")
@@ -761,6 +771,10 @@ class DeepSeekClient {
         sessionMessages: List<AiChatMessage>,
         currentMemory: Map<String, List<UserMemoryEntry>>,
         existingWikiCatalog: String = "",
+        existingHeadline: String = "",
+        existingSummary: String = "",
+        existingRecentFacts: List<String> = emptyList(),
+        incrementalMode: Boolean = false,
         today: String = LocalDate.now().toString()
     ): DistillSessionResult = withContext(Dispatchers.IO) {
         if (config.apiKey.isBlank()) throw IOException("请先配置 DeepSeek API Key")
@@ -820,14 +834,21 @@ class DeepSeekClient {
 2. facts 写入无限扩充的检索库（最多返回 6 条）：值得以后回忆的细节、踩坑教训、某次对账结论或事件；纯闲聊或一次性普通消费买菜若无特别口径则返回 []。
 3. wikiPatches 仅在本次对话形成了可沉淀的完整专题/方案/复盘（如某类资产配置规则、保单规划、报销体系或系列避坑指南）时输出（0~2 条），普通日常对话返回 []。
 4. 严禁编造对话中没出现过的事实。当前日期：$today
+5. 【严格去重守则】以下标注的「当前核心记忆」与「近期已沉淀事实」中已经记录过的内容，**绝对不要重复输出到 edits / facts / wikiPatches**！${if (incrementalMode) "本次为增量沉淀（仅包含上次总结后的新增对话），若新增轮次没有产生新的长期记忆或教训，请直接返回空的 edits: [], facts: [], wikiPatches: []，仅更新概括全段的 headline 与 summary 即可。" else ""}
         """.trimIndent()
 
         val wikiHint = if (existingWikiCatalog.isNotBlank()) "\n\n【当前已有 Wiki 目录（优先更新已有 key）】\n$existingWikiCatalog" else ""
+        val factsHint = if (existingRecentFacts.isNotEmpty()) {
+            "\n\n【近期已沉淀事实（严禁重复提取相同或近似内容）】\n" + existingRecentFacts.take(25).joinToString("\n") { "- $it" }
+        } else ""
+        val prevSummaryHint = if (existingSummary.isNotBlank() || existingHeadline.isNotBlank()) {
+            "\n\n【本会话此前已生成的标题与梗概（可在此基础上融合新增进展）】\n标题：$existingHeadline\n梗概：$existingSummary"
+        } else ""
         val userPrompt = """
 【当前核心记忆 JSON】
-$currentMemJson$wikiHint
+$currentMemJson$wikiHint$factsHint$prevSummaryHint
 
-【本次对话记录】
+【${if (incrementalMode) "上次总结后的新增对话片段" else "本次对话记录"}】
 $transcript
         """.trimIndent()
 
@@ -940,7 +961,8 @@ $transcript
     private fun buildCacheFriendlySystemPrompt(
         snapshot: MobileSnapshotDto?,
         accounts: List<AccountCacheEntity>,
-        userMemoryPrompt: String = ""
+        userMemoryPrompt: String = "",
+        carryOverSummaryBlock: String = ""
     ): String {
         val staticAccounts = accounts.joinToString("\n") { a ->
             "- ${a.account} | ${a.name} (${a.root})"
@@ -948,6 +970,7 @@ $transcript
         val today = LocalDate.now().toString()
         val closedThrough = snapshot?.closedThrough ?: "尚未冻结"
         val memBlock = if (userMemoryPrompt.isNotBlank()) "\n\n$userMemoryPrompt" else ""
+        val carryBlock = if (carryOverSummaryBlock.isNotBlank()) "\n\n$carryOverSummaryBlock" else ""
 
         return """
 你是用户的个人 US GAAP / Form 10-K 复式财务助手「鲸鲸」。回答简洁、准确、说人话，可使用清晰简洁的 Markdown（标题、列表、对账表格）排版；绝不编造不存在的账本数据或科目代码。
@@ -973,7 +996,7 @@ $transcript
 - 金额一律用数字（除 mtm_stock/mtm_ins 外均为正数）；未写年份时按当前年份推断。
 
 用户的真实科目表（生成草稿时必须严格从以下 account 代码中选取）：
-$staticAccounts$memBlock
+$staticAccounts$memBlock$carryBlock
 
 --- 动态账本状态 ---
 当前日期：$today

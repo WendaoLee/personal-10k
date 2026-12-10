@@ -1,5 +1,6 @@
 package com.personal10k.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -38,11 +42,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -114,9 +117,9 @@ fun AiHistoryMemorySheet(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    val sheetBg = if (palette.isDark) Color(0xFF0E0E11) else Color.White
-    val softFill = if (palette.isDark) Color(0xFF1A1A1F) else Color(0xFFF3F4F6)
-    val hairline = if (palette.isDark) Color(0xFF26262C) else Color(0xFFECEEF2)
+    val sheetBg = palette.canvas
+    val softFill = palette.surface
+    val hairline = palette.border
 
     var selectedTab by remember { mutableStateOf("history") }
     var searchQuery by remember { mutableStateOf("") }
@@ -256,49 +259,89 @@ fun AiHistoryMemorySheet(
         )
     }
 
-    // View Wiki page dialog
+    // Full-screen Wiki reader view (consistent with Settings / Big Jingjing full-screen reader)
     viewingWikiPage?.let { page ->
-        AlertDialog(
-            onDismissRequest = { viewingWikiPage = null },
-            title = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(page.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text(page.pageKey, fontSize = 11.5.sp, color = palette.ink3)
+        BackHandler { viewingWikiPage = null }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(sheetBg)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { viewingWikiPage = null }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = palette.ink
+                    )
                 }
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (page.summary.isNotBlank()) {
+                Text(
+                    text = page.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = {
+                    editingWikiPage = page
+                    viewingWikiPage = null
+                }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "编辑",
+                        tint = palette.accent
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (page.summary.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(softFill)
+                            .padding(14.dp)
+                    ) {
                         Text(
                             text = page.summary,
                             fontSize = 13.sp,
                             color = palette.ink2,
                             lineHeight = 19.sp
                         )
-                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
                     }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(softFill)
+                        .padding(16.dp)
+                ) {
                     MarkdownText(
                         markdown = page.body.ifBlank { "_暂无正文_" },
                         textColor = palette.ink,
                         selectable = true
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    editingWikiPage = page
-                    viewingWikiPage = null
-                }) { Text("编辑") }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewingWikiPage = null }) { Text("关闭") }
+                Spacer(Modifier.height(16.dp))
             }
-        )
+        }
+        return
     }
 
     // Create / Edit Wiki page dialog
@@ -446,53 +489,70 @@ fun AiHistoryMemorySheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = sheetBg
+    // Full-screen iOS Settings-style page (replaces cramped half-screen ModalBottomSheet)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(sheetBg)
+            .statusBarsPadding()
+            .imePadding()
+            .navigationBarsPadding()
     ) {
-        Column(
+        // iOS Navigation Bar: Back | Title | Cloud Sync
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 420.dp, max = 660.dp)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Sheet Top Row: Segmented Tabs + Cloud Sync Trigger
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AppleSegmentedBar(
-                    items = listOf(
-                        "history" to "对话 (${sessions.size})",
-                        "memory" to "记忆",
-                        "wiki" to "Wiki (${wikiPages.size})"
-                    ),
-                    selectedKey = selectedTab,
-                    onSelect = { selectedTab = it },
-                    modifier = Modifier.weight(1f)
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "返回",
+                    tint = palette.ink
                 )
-                IconButton(
-                    onClick = onSyncNow,
-                    enabled = !isSyncing
-                ) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Sync,
-                            contentDescription = "同步服务器",
-                            tint = palette.ink2,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+            }
+            Text(
+                text = "鲸鲸记忆与对话",
+                style = MaterialTheme.typography.titleLarge,
+                color = palette.ink,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onSyncNow,
+                enabled = !isSyncing
+            ) {
+                if (isSyncing) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = "同步服务器",
+                        tint = palette.ink2,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
             }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 4.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AppleSegmentedBar(
+                items = listOf(
+                    "history" to "对话 (${sessions.size})",
+                    "memory" to "记忆",
+                    "wiki" to "Wiki (${wikiPages.size})"
+                ),
+                selectedKey = selectedTab,
+                onSelect = { selectedTab = it },
+                modifier = Modifier.fillMaxWidth()
+            )
 
             if (selectedTab == "history") {
                 // Local SQLite message-level Search Bar + compact New Topic pill

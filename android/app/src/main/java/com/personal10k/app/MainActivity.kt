@@ -79,8 +79,10 @@ import com.personal10k.app.ui.components.JingjingState
 import com.personal10k.app.ui.pairing.PairingScreen
 import com.personal10k.app.ui.screens.AccountOrderScreen
 import com.personal10k.app.ui.screens.AiChatScreen
+import com.personal10k.app.ui.screens.AiHistoryMemorySheet
 import com.personal10k.app.ui.screens.AiSettingsScreen
 import com.personal10k.app.ui.screens.BigJingjingChatScreen
+import com.personal10k.app.ui.screens.BigJingjingHubScreen
 import com.personal10k.app.ui.screens.BriefScreen
 import com.personal10k.app.ui.screens.LedgerScreen
 import com.personal10k.app.ui.screens.RecordScreen
@@ -260,12 +262,18 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val hubMemorySnapshot by vm.hubMemorySnapshot.collectAsState()
     val hubUnreadCount by vm.hubUnreadCount.collectAsState()
     val hubRealtimeBgEnabled by vm.hubRealtimeBgEnabled.collectAsState()
+    val hubPendingImages by vm.hubPendingImages.collectAsState()
+    val hubPendingDocs by vm.hubPendingDocs.collectAsState()
+    val isHubOcringDoc by vm.isHubOcringDoc.collectAsState()
+    val isHubReflecting by vm.isHubReflecting.collectAsState()
     val updateState by vm.updateState.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showAccountOrderScreen by remember { mutableStateOf(false) }
     var showAiScreen by remember { mutableStateOf(false) }
     var showAiSettingsScreen by remember { mutableStateOf(false) }
+    var showLittleMemoryScreen by remember { mutableStateOf(false) }
+    var showBigHubScreen by remember { mutableStateOf(false) }
 
     LaunchedEffect(openAiRequested) {
         if (openAiRequested) {
@@ -325,6 +333,77 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
         return
     }
 
+    if (showLittleMemoryScreen) {
+        BackHandler { showLittleMemoryScreen = false }
+        Box(modifier = Modifier.fillMaxSize()) {
+            AiHistoryMemorySheet(
+                activeSessionId = activeAiSessionId,
+                sessions = aiSessions,
+                searchHits = aiSearchHits,
+                userMemory = userMemory,
+                snapshots = userMemorySnapshots,
+                facts = aiFacts,
+                wikiPages = aiWikiPages,
+                distillingSessionId = distillingSessionId,
+                isSyncing = isSyncingAiMemory,
+                onSearch = vm::searchAiHistory,
+                onNewChat = {
+                    vm.startNewAiChat()
+                    showLittleMemoryScreen = false
+                },
+                onJumpToMessage = { sid, mid ->
+                    vm.jumpToAiTarget(sid, mid)
+                    showLittleMemoryScreen = false
+                },
+                onDistillSession = vm::distillAiSession,
+                onDeleteSession = vm::deleteAiSession,
+                onAddManualMemory = vm::addManualMemory,
+                onRemoveManualMemory = vm::removeManualMemory,
+                onRollbackMemory = vm::rollbackUserMemory,
+                onAddManualFact = vm::addManualFact,
+                onDeleteFact = vm::deleteFact,
+                onSaveWikiPage = vm::saveWikiPage,
+                onDeleteWikiPage = vm::deleteWikiPage,
+                onSyncNow = { vm.syncAiMemoryNow(silent = false) },
+                onBuildExportText = vm::buildAiMemoryExportText,
+                onDismiss = { showLittleMemoryScreen = false }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+            )
+        }
+        return
+    }
+
+    if (showBigHubScreen) {
+        BackHandler { showBigHubScreen = false }
+        Box(modifier = Modifier.fillMaxSize()) {
+            BigJingjingHubScreen(
+                health = hubHealth,
+                memorySnapshot = hubMemorySnapshot,
+                isLoading = isHubLoading,
+                isReflecting = isHubReflecting,
+                onRefresh = {
+                    vm.refreshBigJingjing(silent = false)
+                    vm.loadBigJingjingMemory()
+                },
+                onTriggerReflect = vm::triggerBigJingjingReflection,
+                onSendTestPush = vm::sendBigJingjingTestPush,
+                onSwitchToLittle = {
+                    showBigHubScreen = false
+                    vm.switchChatPersona("little")
+                },
+                onBack = { showBigHubScreen = false }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+            )
+        }
+        return
+    }
+
     if (showAiScreen) {
         DisposableEffect(activeChatPersona) {
             vm.setViewingBigJingjing(activeChatPersona == "big")
@@ -346,16 +425,28 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         messages = hubMessages,
                         streamingText = hubStreamingText,
                         statusNote = hubStatusNote,
+                        pendingImages = hubPendingImages,
+                        pendingDocs = hubPendingDocs,
+                        isOcringDoc = isHubOcringDoc,
                         isSending = isHubSending,
                         isLoading = isHubLoading,
-                        health = hubHealth,
-                        memorySnapshot = hubMemorySnapshot,
+                        isRecordingVoice = isRecordingVoice,
+                        isTranscribingVoice = isTranscribingVoice,
+                        onAttachUris = vm::attachHubImages,
+                        onRemovePendingImage = vm::removeHubPendingImage,
+                        onAttachDocument = vm::attachHubDocument,
+                        onRemovePendingDoc = vm::removeHubPendingDoc,
+                        onStartVoice = vm::startVoiceRecording,
+                        onStopVoiceAndSend = vm::stopVoiceRecordingAndSendToBig,
+                        onCancelVoice = vm::cancelVoiceRecording,
                         onSend = vm::sendBigJingjingMessage,
                         onStop = vm::stopBigJingjingGeneration,
                         onNewTopic = vm::startNewBigJingjingTopic,
-                        onRefresh = { vm.refreshBigJingjing(silent = false) },
-                        onLoadMemory = vm::loadBigJingjingMemory,
                         onSendTestPush = vm::sendBigJingjingTestPush,
+                        onOpenHubPage = {
+                            vm.loadBigJingjingMemory()
+                            showBigHubScreen = true
+                        },
                         onSwitchToLittle = { vm.switchChatPersona("little") },
                         onBack = {
                             vm.setViewingBigJingjing(false)
@@ -423,6 +514,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         onDeleteWikiPage = vm::deleteWikiPage,
                         onSyncMemoryNow = { vm.syncAiMemoryNow(silent = false) },
                         onBuildExportText = vm::buildAiMemoryExportText,
+                        onOpenMemoryScreen = { showLittleMemoryScreen = true },
                         onSwitchToBig = { vm.switchChatPersona("big") },
                         onBack = {
                             vm.onLeaveAiChat()

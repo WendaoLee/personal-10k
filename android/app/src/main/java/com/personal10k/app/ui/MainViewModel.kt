@@ -20,6 +20,7 @@ import com.personal10k.app.data.ai.HubMemorySnapshotDto
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.data.ai.ImageEncoder
+import com.personal10k.app.data.ai.SessionCarryOver
 import com.personal10k.app.data.ai.TimelineSessionBlock
 import com.personal10k.app.data.ai.UserMemoryBundle
 import com.personal10k.app.data.ai.UserMemoryEngine
@@ -104,7 +105,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var userStartedNewAiChat = false
     private var activeAiSessionDate: String = LocalDate.now().toString()
     private var activeAiLastMsgAtMs: Long = 0L
-    private val distilledTurnMarks = HashMap<String, Int>()
+    // Frozen per-session prefix (for append-only DeepSeek KV Context Cache stability)
+    private var cachedSessionPrefixId: String = ""
+    private var cachedSessionMemoryPrompt: String = ""
+    private var cachedSessionCarryOver: SessionCarryOver = SessionCarryOver("", emptyList())
 
     private val _credentials = MutableStateFlow(creds.getCredentials())
     val credentials: StateFlow<PairedCredentials?> = _credentials.asStateFlow()
@@ -251,6 +255,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hubRealtimeBgEnabled = MutableStateFlow(creds.isHubRealtimeBgEnabled())
     val hubRealtimeBgEnabled: StateFlow<Boolean> = _hubRealtimeBgEnabled.asStateFlow()
+
+    private val _hubPendingImages = MutableStateFlow<List<EncodedImage>>(emptyList())
+    val hubPendingImages: StateFlow<List<EncodedImage>> = _hubPendingImages.asStateFlow()
+
+    private val _hubPendingDocs = MutableStateFlow<List<AttachedDocument>>(emptyList())
+    val hubPendingDocs: StateFlow<List<AttachedDocument>> = _hubPendingDocs.asStateFlow()
+
+    private val _isHubOcringDoc = MutableStateFlow(false)
+    val isHubOcringDoc: StateFlow<Boolean> = _isHubOcringDoc.asStateFlow()
+
+    private val _isHubReflecting = MutableStateFlow(false)
+    val isHubReflecting: StateFlow<Boolean> = _isHubReflecting.asStateFlow()
 
     private val _lastSyncTime = MutableStateFlow(creds.getLastSyncTime())
     val lastSyncTime: StateFlow<String?> = _lastSyncTime.asStateFlow()
@@ -895,7 +911,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _banner.value = UiBanner("请先配置 DeepSeek API Key", isError = true)
             return
         }
-        if (_isRecordingVoice.value || _isTranscribingVoice.value || _isAiSending.value) return
+        if (_isRecordingVoice.value || _isTranscribingVoice.value || _isAiSending.value || _isHubSending.value) return
         audioPlayer.stop()
         _speakingMessageId.value = null
         runCatching {
@@ -913,6 +929,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopVoiceRecordingAndSend() {
+        stopVoiceRecordingInternal(toBigJingjing = false)
+    }
+
+    fun stopVoiceRecordingAndSendToBig() {
+        stopVoiceRecordingInternal(toBigJingjing = true)
+    }
+
+    private fun stopVoiceRecordingInternal(toBigJingjing: Boolean) {
         if (!_isRecordingVoice.value) return
         _isRecordingVoice.value = false
         viewModelScope.launch {
@@ -926,7 +950,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val transcript = aiClient.transcribeWav(_aiConfig.value, wavBytes)
                 _isTranscribingVoice.value = false
-                sendAiMessage(transcript)
+                if (toBigJingjing) sendBigJingjingMessage(transcript) else sendAiMessage(transcript)
             } catch (e: Exception) {
                 _isTranscribingVoice.value = false
                 _banner.value = UiBanner("语音识别失败：${e.message}", isError = true)
@@ -1003,8 +1027,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 aiMemory.saveActiveSession(prevId, prevMsgs)
                 if (userTurns >= 2 && _aiConfig.value.isConfigured) {
-                    val existing = aiMemory.getSession(prevId)
-                    if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
+                    val cleanCount = prevMsgs.count { !it.isStreaming && !it.isError }
+                    if (cleanCount > creds.getSessionDistilledCount(prevId)) {
                         distillSessionInternal(prevId, manual = false)
                     }
                 }
@@ -1014,6 +1038,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _activeAiSessionId.value = UUID.randomUUID().toString()
         _aiMessages.value = emptyList()
+        cachedSessionPrefixId = ""
         activeAiSessionDate = LocalDate.now().toString()
         activeAiLastMsgAtMs = 0L
         _aiPendingImages.value = emptyList()
@@ -1024,14 +1049,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onLeaveAiChat() {
         if (_isAiSending.value || !_aiConfig.value.isConfigured) return
         val sid = _activeAiSessionId.value
-        val msgs = _aiMessages.value
-        val userTurns = msgs.count { it.role == "user" }
-        if (userTurns < 2 || userTurns <= (distilledTurnMarks[sid] ?: 0)) return
+        val cleanMsgs = _aiMessages.value.filter { !it.isStreaming && !it.isError }
+        val lastWatermark = creds.getSessionDistilledCount(sid)
+        if (cleanMsgs.size <= lastWatermark) return
+        val newUserTurns = cleanMsgs.drop(lastWatermark).count { it.role == "user" }
+        // Only run incremental background distill on leave when >= 3 NEW user turns accumulated
+        if (newUserTurns < 3) return
         viewModelScope.launch {
-            val existing = aiMemory.getSession(sid)
-            if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
-                distillSessionInternal(sid, manual = false)
-            }
+            distillSessionInternal(sid, manual = false)
         }
     }
 
@@ -1096,31 +1121,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_distillingSessionId.value != null) return
         val cfg = _aiConfig.value
         if (!cfg.isConfigured) return
-        val msgs = if (sessionId == _activeAiSessionId.value && _aiMessages.value.isNotEmpty()) {
+        val allMsgs = if (sessionId == _activeAiSessionId.value && _aiMessages.value.isNotEmpty()) {
             _aiMessages.value
         } else {
             aiMemory.loadSessionMessages(sessionId)
         }
-        if (msgs.none { it.role == "user" }) {
+        val cleanMsgs = allMsgs.filter { !it.isStreaming && !it.isError }
+        if (cleanMsgs.none { it.role == "user" }) {
             if (manual) _banner.value = UiBanner("当前对话暂无可提取内容")
             return
         }
+
+        val lastWatermark = creds.getSessionDistilledCount(sessionId)
+        if (!manual && cleanMsgs.size <= lastWatermark) {
+            return
+        }
+        val incrementalMode = !manual && lastWatermark > 0 && lastWatermark < cleanMsgs.size
+        val targetSlice = if (incrementalMode) {
+            // Include 1 prior message as context anchor + ONLY newly added messages since last watermark
+            val startIdx = (lastWatermark - 1).coerceAtLeast(0)
+            cleanMsgs.subList(startIdx, cleanMsgs.size)
+        } else {
+            cleanMsgs
+        }
+        if (!manual && targetSlice.none { it.role == "user" }) {
+            creds.setSessionDistilledCount(sessionId, cleanMsgs.size)
+            return
+        }
+
         _distillingSessionId.value = sessionId
         try {
+            val existingMeta = aiMemory.getSession(sessionId)
             val curMem = aiMemory.getUserMemoryBundle()
             val wikiCatalog = aiMemory.listWikiPages().take(30).joinToString("\n") {
                 "${it.pageKey} | ${it.title} | ${it.summary}"
             }
+            val recentFacts = aiMemory.listFacts(25).map { it.text }
             val result = aiClient.distillSessionAndMemory(
                 config = cfg,
-                sessionMessages = msgs,
+                sessionMessages = targetSlice,
                 currentMemory = curMem.sections,
-                existingWikiCatalog = wikiCatalog
+                existingWikiCatalog = wikiCatalog,
+                existingHeadline = existingMeta?.title.orEmpty(),
+                existingSummary = existingMeta?.summary.orEmpty(),
+                existingRecentFacts = recentFacts,
+                incrementalMode = incrementalMode
             )
             val now = System.currentTimeMillis()
             aiMemory.saveActiveSession(
                 sessionId = sessionId,
-                messages = msgs,
+                messages = allMsgs,
                 overrideTitle = result.headline.takeIf { it.isNotBlank() },
                 overrideSummary = result.summary.takeIf { it.isNotBlank() },
                 distilledAt = now
@@ -1129,8 +1179,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Deterministic Linger `quotedIn` guard:
             // - User fact sections strictly verify against human user's own utterances
             // - persona & experiences verify against full bilateral dialogue
-            val userSpokenOnly = msgs.filter { it.role == "user" }.joinToString("\n\n") { it.text }
-            val fullTranscript = msgs.joinToString("\n\n") { it.text }
+            val userSpokenOnly = targetSlice.filter { it.role == "user" }.joinToString("\n\n") { it.text }
+            val fullTranscript = targetSlice.joinToString("\n\n") { it.text }
             val applied = if (result.memoryEdits.isNotEmpty()) {
                 val res = UserMemoryEngine.applyEdits(
                     current = curMem.sections,
@@ -1172,14 +1222,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 savedWikis++
             }
 
-            distilledTurnMarks[sessionId] = msgs.count { it.role == "user" }
+            creds.setSessionDistilledCount(sessionId, cleanMsgs.size)
             syncAiMemoryNow(silent = true)
             if (manual) {
                 val parts = mutableListOf<String>()
                 if (applied > 0) parts.add("核心记忆 +$applied")
                 if (savedFacts > 0) parts.add("经历教训 +$savedFacts")
                 if (savedWikis > 0) parts.add("Wiki +$savedWikis")
-                val msg = if (parts.isNotEmpty()) "已沉淀：${parts.joinToString("，")}" else "已生成对话标题与摘要"
+                val msg = if (parts.isNotEmpty()) "已沉淀：${parts.joinToString("，")}" else "已更新标题与摘要（无重复新增）"
                 _banner.value = UiBanner(msg)
             }
         } catch (e: Exception) {
@@ -1349,14 +1399,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nowMs = System.currentTimeMillis()
         val todayStr = LocalDate.now().toString()
         val prevMsgs = _aiMessages.value.filterNot { it.isStreaming }
+        val prevUserTurns = prevMsgs.count { it.role == "user" }
+        val prevTotalChars = prevMsgs.sumOf { it.text.length }
+        // Proactive periodic session rollover: cross-day, >= 3h idle, >= 12 user turns, or >= 14k chars
         val shouldRollover = prevMsgs.isNotEmpty() && (
             todayStr != activeAiSessionDate ||
-                (activeAiLastMsgAtMs > 0L && nowMs - activeAiLastMsgAtMs >= 4L * 3600L * 1000L)
+                (activeAiLastMsgAtMs > 0L && nowMs - activeAiLastMsgAtMs >= 3L * 3600L * 1000L) ||
+                prevUserTurns >= 12 ||
+                prevTotalChars >= 14_000
             )
 
+        var rolledOverTail: List<AiChatMessage>? = null
         if (shouldRollover) {
             val oldSid = _activeAiSessionId.value
-            val oldUserTurns = prevMsgs.count { it.role == "user" }
+            val oldUserTurns = prevUserTurns
             val existingMeta = aiSessions.value.firstOrNull { it.id == oldSid }
             val fallbackTitle = prevMsgs.firstOrNull { it.role == "user" }?.text
                 ?.replace(Regex("\\s+"), " ")?.trim()?.take(24)?.ifBlank { "历史对话" } ?: "历史对话"
@@ -1372,17 +1428,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_aiPastTimelineBlocks.value.none { it.session.id == oldSid }) {
                 _aiPastTimelineBlocks.value = _aiPastTimelineBlocks.value + TimelineSessionBlock(blockSession, prevMsgs)
             }
+            rolledOverTail = prevMsgs.filter { !it.isError && it.text.isNotBlank() }.takeLast(6)
             viewModelScope.launch {
                 aiMemory.saveActiveSession(oldSid, prevMsgs)
-                if (oldUserTurns >= 2 && cfg.isConfigured) {
-                    val existing = aiMemory.getSession(oldSid)
-                    if (existing == null || existing.memoryDistilledAt == null || existing.updatedAt > existing.memoryDistilledAt) {
-                        distillSessionInternal(oldSid, manual = false)
-                    }
+                val cleanCount = prevMsgs.count { !it.isError }
+                if (oldUserTurns >= 1 && cfg.isConfigured && cleanCount > creds.getSessionDistilledCount(oldSid)) {
+                    distillSessionInternal(oldSid, manual = false)
                 }
             }
             _activeAiSessionId.value = UUID.randomUUID().toString()
             _aiMessages.value = emptyList()
+            cachedSessionPrefixId = ""
         }
 
         val currentSid = _activeAiSessionId.value
@@ -1419,7 +1475,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob = viewModelScope.launch {
             _isAiSending.value = true
             try {
-                val memPrompt = UserMemoryEngine.renderCompactPromptBlock(aiMemory.getUserMemoryBundle().sections)
+                // Freeze session prefix (core memory + previous session carry-over) once per session for append-only KV Cache hits
+                if (cachedSessionPrefixId != currentSid) {
+                    cachedSessionMemoryPrompt = UserMemoryEngine.renderCompactPromptBlock(aiMemory.getUserMemoryBundle().sections)
+                    val dbCarry = aiMemory.loadSessionCarryOver(excludeSessionId = currentSid, maxSummaries = 3, maxTailMessages = 6)
+                    cachedSessionCarryOver = if (!rolledOverTail.isNullOrEmpty()) {
+                        dbCarry.copy(recentTailMessages = rolledOverTail)
+                    } else {
+                        dbCarry
+                    }
+                    cachedSessionPrefixId = currentSid
+                }
                 val autoRecall = aiMemory.buildAutoRecallBlock(displayUserText, currentSid)
                 val res = aiClient.chatStreaming(
                     config = cfg,
@@ -1433,7 +1499,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     accounts = cachedAccounts.value,
                     syncedTxs = syncedTxs.value,
                     unsynced = unsyncedEntries.value,
-                    userMemoryPrompt = memPrompt,
+                    userMemoryPrompt = cachedSessionMemoryPrompt,
+                    carryOverSummaryBlock = cachedSessionCarryOver.summaryBlock,
+                    carryOverMessages = cachedSessionCarryOver.recentTailMessages,
                     autoRecallPrompt = autoRecall,
                     memoryStore = aiMemory,
                     currentSessionId = currentSid,
@@ -1510,13 +1578,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isAiSending.value = false
                 activeAiJob = null
                 persistActiveSessionAndSync()
-                val userTurnsNow = _aiMessages.value.count { it.role == "user" }
-                val lastMark = distilledTurnMarks[currentSid] ?: 0
-                if (_aiConfig.value.isConfigured && userTurnsNow >= 3 && userTurnsNow - lastMark >= 3) {
-                    viewModelScope.launch {
-                        distillSessionInternal(currentSid, manual = false)
-                    }
-                }
             }
         }
     }
@@ -1781,13 +1842,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun attachHubImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val current = _hubPendingImages.value.toMutableList()
+            for (u in uris) {
+                if (current.size >= 4) break
+                runCatching {
+                    ImageEncoder.encodeUri(getApplication(), u, UUID.randomUUID().toString())
+                }.onSuccess { encoded ->
+                    current.add(encoded)
+                }.onFailure { err ->
+                    _banner.value = UiBanner("图片读取失败：${err.message}", isError = true)
+                }
+            }
+            _hubPendingImages.value = current
+        }
+    }
+
+    fun removeHubPendingImage(id: String) {
+        _hubPendingImages.value = _hubPendingImages.value.filterNot { it.id == id }
+    }
+
+    fun attachHubDocument(uri: Uri) {
+        val cfg = _aiConfig.value
+        if (!cfg.isConfigured) {
+            _banner.value = UiBanner("文档解析需先配置 DeepSeek API Key", isError = true)
+            return
+        }
+        if (_isHubOcringDoc.value) return
+        viewModelScope.launch {
+            _isHubOcringDoc.value = true
+            try {
+                val (fileName, mime, bytes) = withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    val resolver = app.contentResolver
+                    val detectedMime = resolver.getType(uri) ?: "application/pdf"
+                    var detectedName = "document.pdf"
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) detectedName = c.getString(idx) ?: detectedName
+                        }
+                    }
+                    val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法读取所选文档")
+                    Triple(detectedName, detectedMime, rawBytes)
+                }
+                if (bytes.size > 15 * 1024 * 1024) {
+                    throw IllegalStateException("文档过大（超过 15 MB）")
+                }
+                val doc = aiClient.ocrDocument(cfg, fileName, mime, bytes)
+                _hubPendingDocs.value = (_hubPendingDocs.value + doc).takeLast(3)
+                _banner.value = UiBanner("已解析 ${doc.fileName}（${doc.pageCount} 页）")
+            } catch (e: Exception) {
+                _banner.value = UiBanner("文档识别失败：${e.message}", isError = true)
+            } finally {
+                _isHubOcringDoc.value = false
+            }
+        }
+    }
+
+    fun removeHubPendingDoc(id: String) {
+        _hubPendingDocs.value = _hubPendingDocs.value.filterNot { it.id == id }
+    }
+
+    fun triggerBigJingjingReflection() {
+        val paired = _credentials.value ?: return
+        if (_isHubReflecting.value) return
+        viewModelScope.launch {
+            _isHubReflecting.value = true
+            try {
+                val summary = hubClient.triggerReflection(paired.serverUrl, paired.deviceToken)
+                loadBigJingjingMemory()
+                _banner.value = UiBanner(summary.take(60))
+            } catch (e: Exception) {
+                _banner.value = UiBanner("自省失败：${e.message}", isError = true)
+            } finally {
+                _isHubReflecting.value = false
+            }
+        }
+    }
+
     fun sendBigJingjingMessage(rawText: String) {
         val text = rawText.trim()
-        if (text.isEmpty() || _isHubSending.value) return
+        val images = _hubPendingImages.value
+        val docs = _hubPendingDocs.value
+        if ((text.isEmpty() && images.isEmpty() && docs.isEmpty()) || _isHubSending.value) return
         val paired = _credentials.value ?: return
         _isHubSending.value = true
+        _hubPendingImages.value = emptyList()
+        _hubPendingDocs.value = emptyList()
         _hubStreamingText.value = ""
-        _hubStatusNote.value = "大鲸鲸正在思考…"
+        _hubStatusNote.value = if (images.isNotEmpty()) "大鲸鲸正在看图…" else "大鲸鲸正在思考…"
 
         hubChatJob?.cancel()
         hubChatJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1796,6 +1943,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     serverUrl = paired.serverUrl,
                     deviceToken = paired.deviceToken,
                     text = text,
+                    images = images,
+                    documents = docs,
                     onUserSaved = { userMsg ->
                         mergeHubMessage(userMsg)
                     },

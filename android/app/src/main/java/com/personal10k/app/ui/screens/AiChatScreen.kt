@@ -259,6 +259,7 @@ fun AiChatScreen(
     onDeleteWikiPage: (pageKey: String) -> Unit,
     onSyncMemoryNow: () -> Unit,
     onBuildExportText: suspend () -> String,
+    onOpenMemoryScreen: () -> Unit = {},
     onSwitchToBig: () -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -276,7 +277,6 @@ fun AiChatScreen(
     val userBubbleInk = if (palette.isDark) Color(0xFFEAF3FF) else Color(0xFF0F172A)
 
     var inputText by remember { mutableStateOf("") }
-    var showHistorySheet by remember { mutableStateOf(false) }
     var showAttachmentTray by remember { mutableStateOf(false) }
     var isVoiceMode by remember { mutableStateOf(false) }
     var isCancellingVoice by remember { mutableStateOf(false) }
@@ -510,35 +510,6 @@ fun AiChatScreen(
     }
     val accRowMap = remember(accounts) { accounts.associate { it.account to it.row } }
 
-    if (showHistorySheet) {
-        AiHistoryMemorySheet(
-            activeSessionId = activeSessionId,
-            sessions = sessions,
-            searchHits = searchHits,
-            userMemory = userMemory,
-            snapshots = memorySnapshots,
-            facts = facts,
-            wikiPages = wikiPages,
-            distillingSessionId = distillingSessionId,
-            isSyncing = isSyncingMemory,
-            onSearch = onSearchHistory,
-            onNewChat = onNewChat,
-            onJumpToMessage = onJumpToMessage,
-            onDistillSession = onDistillSession,
-            onDeleteSession = onDeleteSession,
-            onAddManualMemory = onAddManualMemory,
-            onRemoveManualMemory = onRemoveManualMemory,
-            onRollbackMemory = onRollbackMemory,
-            onAddManualFact = onAddManualFact,
-            onDeleteFact = onDeleteFact,
-            onSaveWikiPage = onSaveWikiPage,
-            onDeleteWikiPage = onDeleteWikiPage,
-            onSyncNow = onSyncMemoryNow,
-            onBuildExportText = onBuildExportText,
-            onDismiss = { showHistorySheet = false }
-        )
-    }
-
     editingDraftPair?.let { (msgId, draft) ->
         EditAiDraftSheet(
             draft = draft,
@@ -767,7 +738,7 @@ fun AiChatScreen(
                     state = petState,
                     size = 68.dp,
                     interactive = true,
-                    onTap = { showHistorySheet = true },
+                    onTap = onOpenMemoryScreen,
                     onLongClick = onSwitchToBig,
                     modifier = Modifier.align(Alignment.Center)
                 )
@@ -1228,7 +1199,7 @@ private fun TypingDotsIndicator(color: Color) {
 }
 
 @Composable
-private fun VoiceOverlayHud(
+internal fun VoiceOverlayHud(
     isTranscribing: Boolean,
     isCancelling: Boolean,
     elapsedSec: Int

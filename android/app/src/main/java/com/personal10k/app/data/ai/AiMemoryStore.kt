@@ -36,6 +36,11 @@ data class TimelineSessionBlock(
     val messages: List<AiChatMessage>
 )
 
+data class SessionCarryOver(
+    val summaryBlock: String,
+    val recentTailMessages: List<AiChatMessage>
+)
+
 data class UserMemoryBundle(
     val version: Int,
     val updatedAt: Long,
@@ -368,6 +373,36 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
     }
 
     /**
+     * Loads a compact append-only carry-over bridge for a newly rolled-over session:
+     * (1) summaries of the 3 most recent archived sessions, plus
+     * (2) the last 3 exchanges (up to 6 clean messages) from the immediately preceding session.
+     */
+    suspend fun loadSessionCarryOver(
+        excludeSessionId: String,
+        maxSummaries: Int = 3,
+        maxTailMessages: Int = 6
+    ): SessionCarryOver = withContext(Dispatchers.IO) {
+        val prior = dao.getActiveSessions()
+            .filter { it.id != excludeSessionId }
+            .sortedByDescending { it.updatedAt }
+        if (prior.isEmpty()) return@withContext SessionCarryOver("", emptyList())
+
+        val summaryLines = prior.take(maxSummaries).reversed().mapNotNull { s ->
+            val desc = s.summary.ifBlank { s.title }.trim()
+            if (desc.isEmpty()) null else "- [${s.sessionDate}] ${s.title}：$desc"
+        }
+        val latestPrev = prior.first()
+        val tailMsgs = loadSessionMessages(latestPrev.id)
+            .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
+            .takeLast(maxTailMessages)
+
+        val block = if (summaryLines.isNotEmpty()) {
+            "【近期前序对话脉络（衔接参考，非当前对话开头重复内容）】\n${summaryLines.joinToString("\n")}"
+        } else ""
+        SessionCarryOver(summaryBlock = block, recentTailMessages = tailMsgs)
+    }
+
+    /**
      * Exact message-level search across all sessions (including current active session)
      * so tapping a hit scrolls directly to that specific message and highlights it.
      */
@@ -649,6 +684,20 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
         if (existing.any { it.text.equals(cleanText, ignoreCase = true) }) {
             return@withContext null
         }
+        // Bigram overlap dedup against recent 60 facts to prevent near-duplicate summaries
+        val newBigrams = tokenizeLinger(cleanText).toSet()
+        if (newBigrams.size >= 4) {
+            val isNearDup = existing.take(60).any { prev ->
+                val prevBigrams = tokenizeLinger(prev.text).toSet()
+                if (prevBigrams.isEmpty()) false
+                else {
+                    val inter = newBigrams.intersect(prevBigrams).size
+                    val minSize = minOf(newBigrams.size, prevBigrams.size).coerceAtLeast(1)
+                    inter.toDouble() / minSize.toDouble() >= 0.72
+                }
+            }
+            if (isNearDup) return@withContext null
+        }
         val now = System.currentTimeMillis()
         val entitiesJson = stringsToJson(entities.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(12))
         val tokens = encodeTokens(tokenizeLinger("$cleanKind $cleanText ${entities.joinToString(" ")}"))
@@ -667,6 +716,10 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
         )
         dao.upsertFact(entity)
         entity
+    }
+
+    suspend fun listFacts(limit: Int = 30): List<AiSessionFactEntity> = withContext(Dispatchers.IO) {
+        dao.getActiveFacts().take(limit.coerceIn(1, 100))
     }
 
     suspend fun softDeleteFact(id: String) = withContext(Dispatchers.IO) {

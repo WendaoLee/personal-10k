@@ -41,20 +41,51 @@ data class HubHealthDto(
     val version: String = "",
     val agyInstalled: Boolean = false,
     val hasActiveConversation: Boolean = false,
+    val lastReflectionDate: String = "",
     val messageCount: Int = 0,
     val contextReportCount: Int = 0
 )
 
 data class HubWikiBriefDto(
     val pageKey: String,
+    val type: String = "topic",
     val title: String,
     val summary: String,
+    val body: String = "",
     val updatedAt: Long
+)
+
+data class HubFactBriefDto(
+    val id: String,
+    val date: String,
+    val kind: String,
+    val text: String
+)
+
+data class HubContextBriefDto(
+    val id: String,
+    val sourceDevice: String,
+    val sourceAgent: String,
+    val domain: String,
+    val topic: String,
+    val summary: String,
+    val createdAt: Long
+)
+
+data class HubReminderBriefDto(
+    val id: String,
+    val title: String,
+    val message: String,
+    val triggerAt: Long,
+    val repeatRule: String
 )
 
 data class HubMemorySnapshotDto(
     val sections: Map<String, List<String>> = emptyMap(),
     val wikiPages: List<HubWikiBriefDto> = emptyList(),
+    val facts: List<HubFactBriefDto> = emptyList(),
+    val recentContexts: List<HubContextBriefDto> = emptyList(),
+    val reminders: List<HubReminderBriefDto> = emptyList(),
     val recentContextCount: Int = 0
 )
 
@@ -97,6 +128,7 @@ class BigJingjingClient {
                 version = obj["version"]?.jsonPrimitive?.contentOrNull ?: "",
                 agyInstalled = obj["agyInstalled"]?.jsonPrimitive?.booleanOrNull == true,
                 hasActiveConversation = obj["hasActiveConversation"]?.jsonPrimitive?.booleanOrNull == true,
+                lastReflectionDate = obj["lastReflectionDate"]?.jsonPrimitive?.contentOrNull ?: "",
                 messageCount = obj["messageCount"]?.jsonPrimitive?.intOrNull ?: 0,
                 contextReportCount = obj["contextReportCount"]?.jsonPrimitive?.intOrNull ?: 0
             )
@@ -153,13 +185,57 @@ class BigJingjingClient {
                 val o = el.jsonObject
                 HubWikiBriefDto(
                     pageKey = o["page_key"]?.jsonPrimitive?.contentOrNull ?: o["pageKey"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                    type = o["type"]?.jsonPrimitive?.contentOrNull ?: "topic",
                     title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
                     summary = o["summary"]?.jsonPrimitive?.contentOrNull ?: "",
-                    updatedAt = o["updated_at"]?.jsonPrimitive?.longOrNull ?: 0L
+                    body = o["body"]?.jsonPrimitive?.contentOrNull ?: "",
+                    updatedAt = o["updated_at"]?.jsonPrimitive?.longOrNull ?: o["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
                 )
             }.orEmpty()
-            val ctxCount = obj["recentContexts"]?.jsonArray?.size ?: 0
-            HubMemorySnapshotDto(sections = sections, wikiPages = wikis, recentContextCount = ctxCount)
+            val facts = obj["facts"]?.jsonArray?.mapNotNull { el ->
+                val o = el.jsonObject
+                val txt = o["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (txt.isEmpty()) return@mapNotNull null
+                HubFactBriefDto(
+                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: txt.hashCode().toString(),
+                    date = o["date"]?.jsonPrimitive?.contentOrNull ?: o["fact_date"]?.jsonPrimitive?.contentOrNull ?: "",
+                    kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: o["fact_kind"]?.jsonPrimitive?.contentOrNull ?: "experience",
+                    text = txt
+                )
+            }.orEmpty()
+            val contexts = obj["recentContexts"]?.jsonArray?.mapNotNull { el ->
+                val o = el.jsonObject
+                val topic = o["topic"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val summary = o["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (topic.isEmpty() && summary.isEmpty()) return@mapNotNull null
+                HubContextBriefDto(
+                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: summary.hashCode().toString(),
+                    sourceDevice = o["sourceDevice"]?.jsonPrimitive?.contentOrNull ?: o["source_device"]?.jsonPrimitive?.contentOrNull ?: "",
+                    sourceAgent = o["sourceAgent"]?.jsonPrimitive?.contentOrNull ?: o["source_agent"]?.jsonPrimitive?.contentOrNull ?: "",
+                    domain = o["domain"]?.jsonPrimitive?.contentOrNull ?: "",
+                    topic = topic,
+                    summary = summary,
+                    createdAt = o["createdAt"]?.jsonPrimitive?.longOrNull ?: o["created_at"]?.jsonPrimitive?.longOrNull ?: 0L
+                )
+            }.orEmpty()
+            val reminders = obj["reminders"]?.jsonArray?.mapNotNull { el ->
+                val o = el.jsonObject
+                HubReminderBriefDto(
+                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "定时提醒",
+                    message = o["message"]?.jsonPrimitive?.contentOrNull ?: "",
+                    triggerAt = o["triggerAt"]?.jsonPrimitive?.longOrNull ?: o["trigger_at"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    repeatRule = o["repeatRule"]?.jsonPrimitive?.contentOrNull ?: o["repeat_rule"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }.orEmpty()
+            HubMemorySnapshotDto(
+                sections = sections,
+                wikiPages = wikis,
+                facts = facts,
+                recentContexts = contexts,
+                reminders = reminders,
+                recentContextCount = contexts.size
+            )
         }
     }
 
@@ -269,21 +345,65 @@ class BigJingjingClient {
         }
     }
 
+    suspend fun triggerReflection(serverUrl: String, deviceToken: String): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/reflect")
+            .header("Authorization", "Bearer $deviceToken")
+            .post("{\"force\":true}".toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "已完成一次认知沉淀" }
+        }
+    }
+
     /**
-     * Streams live chat turn with cloud Big Jingjing (unmodified official agy CLI on server).
-     * Returns an OkHttp Call that caller may cancel at any time.
+     * Streams live chat turn with cloud Big Jingjing (unmodified official agy CLI on server),
+     * supporting optional images and extracted documents.
      */
     fun streamChat(
         serverUrl: String,
         deviceToken: String,
         text: String,
+        images: List<EncodedImage> = emptyList(),
+        documents: List<AttachedDocument> = emptyList(),
         onUserSaved: (HubMessageDto) -> Unit,
         onDelta: (String) -> Unit,
         onTool: (String) -> Unit,
         onDone: (HubMessageDto?, String?) -> Unit,
         onError: (String) -> Unit
     ): Call {
-        val payload = "{\"text\":${quoteJson(text)}}"
+        val payload = buildString {
+            append("{\"text\":")
+            append(quoteJson(text))
+            if (images.isNotEmpty()) {
+                append(",\"images\":[")
+                images.forEachIndexed { idx, img ->
+                    if (idx > 0) append(',')
+                    append("{\"dataUrl\":")
+                    append(quoteJson(img.dataUrl))
+                    append(",\"mimeType\":\"image/jpeg\",\"name\":")
+                    append(quoteJson("photo_${idx + 1}.jpg"))
+                    append('}')
+                }
+                append(']')
+            }
+            if (documents.isNotEmpty()) {
+                append(",\"documents\":[")
+                documents.forEachIndexed { idx, doc ->
+                    if (idx > 0) append(',')
+                    append("{\"fileName\":")
+                    append(quoteJson(doc.fileName))
+                    append(",\"text\":")
+                    append(quoteJson(doc.extractedText))
+                    append('}')
+                }
+                append(']')
+            }
+            append('}')
+        }
         val req = Request.Builder()
             .url("${hubBase(serverUrl)}/api/chat")
             .header("Authorization", "Bearer $deviceToken")

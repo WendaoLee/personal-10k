@@ -217,7 +217,30 @@ class CredentialStore(context: Context) {
         uiPrefs.edit().putString(KEY_ACTIVE_PERSONA, clean).apply()
     }
 
+    fun getSessionDistilledCount(sessionId: String): Int {
+        if (sessionId.isBlank()) return 0
+        val raw = uiPrefs.getString(KEY_DISTILLED_WATERMARKS, null) ?: return 0
+        return runCatching {
+            org.json.JSONObject(raw).optInt(sessionId, 0)
+        }.getOrDefault(0)
+    }
+
+    fun setSessionDistilledCount(sessionId: String, msgCount: Int) {
+        if (sessionId.isBlank()) return
+        val obj = runCatching {
+            org.json.JSONObject(uiPrefs.getString(KEY_DISTILLED_WATERMARKS, null) ?: "{}")
+        }.getOrElse { org.json.JSONObject() }
+        obj.put(sessionId, msgCount.coerceAtLeast(0))
+        // Keep last 80 entries so prefs stay tiny
+        val keys = obj.keys().asSequence().toList()
+        if (keys.size > 80) {
+            keys.take(keys.size - 80).forEach { obj.remove(it) }
+        }
+        uiPrefs.edit().putString(KEY_DISTILLED_WATERMARKS, obj.toString()).apply()
+    }
+
     companion object {
+        private const val KEY_DISTILLED_WATERMARKS = "ai_distilled_watermarks"
         private const val KEY_HUB_LAST_NOTIFIED_ID = "hub_last_notified_id"
         private const val KEY_HUB_REALTIME_BG = "hub_realtime_bg"
         private const val KEY_ACTIVE_PERSONA = "active_chat_persona"
