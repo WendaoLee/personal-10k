@@ -1321,9 +1321,57 @@ private fun HubMessageItem(
     }
 }
 
+private data class PeerDialogueTurn(
+    val speaker: String,
+    val text: String,
+    val isBigJingjing: Boolean
+)
+
+private fun parsePeerDialogueTurns(rawText: String): List<PeerDialogueTurn> {
+    val cleaned = rawText
+        .replace(Regex("\r\n"), "\n")
+        .replace(Regex("(?m)^\\s*-{3,}\\s*$"), "")
+        .trim()
+    if (cleaned.isEmpty()) return emptyList()
+
+    val knownSpeakerRegex = Regex("(?m)^\\*\\*((?:大鲸鲸|小鲸鲸|阿霁)(?:[问答说])?)\\*\\*[：:]\\s*")
+    val fallbackQaRegex = Regex("(?m)^\\*\\*([^*\\n]{1,12}[问答])\\*\\*[：:]\\s*")
+    val matches = knownSpeakerRegex.findAll(cleaned).toList()
+        .ifEmpty { fallbackQaRegex.findAll(cleaned).toList() }
+    if (matches.isEmpty()) {
+        return listOf(PeerDialogueTurn(speaker = "", text = cleaned, isBigJingjing = false))
+    }
+
+    val out = mutableListOf<PeerDialogueTurn>()
+    for (i in matches.indices) {
+        val m = matches[i]
+        val rawHeader = m.groupValues[1].trim()
+        val bodyStart = m.range.last + 1
+        val bodyEnd = if (i + 1 < matches.size) matches[i + 1].range.first else cleaned.length
+        val body = cleaned.substring(bodyStart, bodyEnd).trim()
+        if (body.isEmpty()) continue
+        val speaker = when {
+            rawHeader.startsWith("大鲸鲸") -> "大鲸鲸"
+            rawHeader.startsWith("小鲸鲸") -> "小鲸鲸"
+            rawHeader.startsWith("阿霁") -> "阿霁"
+            rawHeader.length > 2 && (rawHeader.endsWith("问") || rawHeader.endsWith("答") || rawHeader.endsWith("说")) ->
+                rawHeader.dropLast(1)
+            else -> rawHeader
+        }
+        out.add(
+            PeerDialogueTurn(
+                speaker = speaker,
+                text = body,
+                isBigJingjing = speaker == "大鲸鲸"
+            )
+        )
+    }
+    return out.ifEmpty { listOf(PeerDialogueTurn(speaker = "", text = cleaned, isBigJingjing = false)) }
+}
+
 /**
  * Dedicated standalone collapsible block for cross-agent dialogues (e.g. 大鲸鲸 ↔ 阿霁 / 小鲸鲸).
- * Shows a compact preview by default so it stays distinct without duplicating Big Jingjing's summary.
+ * Supports both legacy single-round Q&A and merged multi-round back-and-forth threads.
  */
 @Composable
 private fun HubPeerDialogueCard(
@@ -1336,20 +1384,14 @@ private fun HubPeerDialogueCard(
     val palette = LocalP10kPalette.current
     var expanded by remember(msg.id) { mutableStateOf(false) }
 
-    // Split stored "**X问**：...\n\n**Y答**：..." into clean question & answer parts
-    val qaParts = remember(msg.text) {
-        val parts = msg.text.split(Regex("\n{2,}(?=\\*\\*[^*]+答\\*\\*[：:])"), limit = 2)
-        if (parts.size == 2) {
-            val qClean = parts[0].replace(Regex("^\\*\\*[^*]+问\\*\\*[：:]\\s*"), "").trim()
-            val aHeader = Regex("^\\*\\*([^*]+答)\\*\\*[：:]").find(parts[1])?.groupValues?.getOrNull(1) ?: "搭档回复"
-            val aClean = parts[1].replace(Regex("^\\*\\*[^*]+答\\*\\*[：:]\\s*"), "").trim()
-            Triple(qClean, aHeader, aClean)
-        } else {
-            Triple("", "", msg.text.trim())
-        }
+    val turns = remember(msg.text) { parsePeerDialogueTurns(msg.text) }
+    val roundCount = remember(turns) {
+        if (turns.size <= 2) 1 else (turns.size + 1) / 2
     }
 
-    val subBg = if (palette.isDark) Color(0xFF151922) else Color(0xFFF6F8FC)
+    val bigBg = if (palette.isDark) Color(0xFF151922) else Color(0xFFF6F8FC)
+    val peerBg = if (palette.isDark) palette.indigo.copy(alpha = 0.13f) else palette.indigo.copy(alpha = 0.06f)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1399,6 +1441,21 @@ private fun HubPeerDialogueCard(
             } else {
                 Spacer(Modifier.weight(1f))
             }
+            if (roundCount > 1) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.indigo.copy(alpha = 0.12f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "${roundCount}轮",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.indigo
+                    )
+                }
+            }
             if (timeLabel.isNotEmpty()) {
                 Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
             }
@@ -1411,49 +1468,64 @@ private fun HubPeerDialogueCard(
         }
 
         if (!expanded) {
-            if (qaParts.first.isNotBlank()) {
+            val firstTurn = turns.firstOrNull()
+            val lastTurn = turns.lastOrNull()
+            if (firstTurn != null && lastTurn != null && turns.size >= 2) {
+                val firstPrefix = if (firstTurn.speaker.isNotBlank()) "${firstTurn.speaker}：" else ""
                 Text(
-                    text = "问：${qaParts.first}",
+                    text = "$firstPrefix${firstTurn.text.replace(Regex("[*#`>]"), "").replace("\n", " ")}",
                     fontSize = 12.5.sp,
                     color = palette.ink2,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val lastPrefix = if (lastTurn.speaker.isNotBlank()) "${lastTurn.speaker}：" else ""
+                Text(
+                    text = "$lastPrefix${lastTurn.text.replace(Regex("[*#`>]"), "").replace("\n", " ")}",
+                    fontSize = 13.sp,
+                    lineHeight = 18.5.sp,
+                    color = palette.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (lastTurn != null) {
+                Text(
+                    text = lastTurn.text.replace(Regex("[*#`>]"), "").replace("\n", " "),
+                    fontSize = 13.sp,
+                    lineHeight = 18.5.sp,
+                    color = palette.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(
-                text = qaParts.third.replace(Regex("[*#`>]"), "").replace("\n", " "),
-                fontSize = 13.sp,
-                lineHeight = 18.5.sp,
-                color = palette.ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
         } else {
-            if (qaParts.first.isNotBlank()) {
+            turns.forEachIndexed { idx, turn ->
+                val isSelf = turn.isBigJingjing
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(subBg)
+                        .background(if (isSelf) bigBg else peerBg)
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("提问", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.ink3)
-                    Text(qaParts.first, fontSize = 13.5.sp, lineHeight = 20.sp, color = palette.ink)
+                    if (turn.speaker.isNotBlank()) {
+                        Text(
+                            text = turn.speaker,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSelf) palette.ink3 else palette.indigo
+                        )
+                    }
+                    MarkdownText(markdown = turn.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
                 }
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(subBg)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (qaParts.second.isNotBlank()) {
-                    Text(qaParts.second, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.indigo)
+                if (roundCount > 1 && idx % 2 == 1 && idx < turns.lastIndex) {
+                    HorizontalDivider(
+                        color = hairline.copy(alpha = 0.6f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
-                MarkdownText(markdown = qaParts.third, textColor = palette.ink, onOpenUrl = onOpenUrl)
             }
         }
     }

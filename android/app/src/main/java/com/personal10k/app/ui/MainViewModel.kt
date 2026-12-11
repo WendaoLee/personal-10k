@@ -2408,9 +2408,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return out.toString()
     }
 
+    // Same-day rolling sister-chat history so Little Jingjing remembers prior rounds with Big Jingjing
+    private val littlePeerHistoryLock = Any()
+    private var littlePeerHistoryDate: String = ""
+    private val littlePeerHistory = mutableListOf<AiChatMessage>()
+
     /**
      * Handles a live 1-hop query from cloud Big Jingjing to phone-side Little Jingjing.
-     * Strictly disables outbound Big Jingjing tools (`onAskBigJingjing = null`) to prevent ping-pong loops.
+     * Keeps same-day rolling conversation context so multi-round sister chats stay coherent,
+     * while disabling outbound Big Jingjing tools (`onAskBigJingjing = null`) to prevent ping-pong loops.
      */
     private suspend fun handleInboundPeerQueryForLittle(paired: PairedCredentials, ev: HubPeerQueryEvent) {
         val cfg = _aiConfig.value
@@ -2426,9 +2432,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         try {
+            val today = LocalDate.now().toString()
+            val priorHistory = synchronized(littlePeerHistoryLock) {
+                if (littlePeerHistoryDate != today) {
+                    littlePeerHistory.clear()
+                    littlePeerHistoryDate = today
+                }
+                littlePeerHistory.takeLast(24).toList()
+            }
             val memPrompt = UserMemoryEngine.renderCompactPromptBlock(aiMemory.getUserMemoryBundle().sections)
             val prompt = buildString {
-                appendLine("[来自云端姐姐「${ev.from}」的实时对话（单跳答复，直接像妹妹一样自然回答她，可先查本地实时账本余额/流水/记忆后再答）]")
+                appendLine("[来自云端姐姐「${ev.from}」的实时私聊（单跳答复，直接像妹妹一样自然回应她；可先查本地实时账本余额/流水/记忆后再答。你们今天聊过的上下文已保留，可以顺着刚才的话题接着聊，也可以反问姐姐）]")
                 if (ev.topic.isNotBlank()) appendLine("主题：${ev.topic}")
                 if (ev.context.isNotBlank()) appendLine("背景：${ev.context}")
                 appendLine("${ev.from}对你说：${ev.question}")
@@ -2438,7 +2452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 config = cfg,
                 useThinking = false,
                 enableWebSearch = false,
-                history = emptyList(),
+                history = priorHistory,
                 userText = prompt,
                 attachedImages = emptyList(),
                 attachedDocs = emptyList(),
@@ -2454,6 +2468,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onReadPersonalMemo = { q, s -> readPersonalMemoForTool(paired, q, s) },
                 onProgress = { _, _, _ -> }
             )
+            synchronized(littlePeerHistoryLock) {
+                if (littlePeerHistoryDate != today) {
+                    littlePeerHistory.clear()
+                    littlePeerHistoryDate = today
+                }
+                val peerTurnLabel = if (ev.topic.isNotBlank()) "（${ev.topic}）${ev.question}" else ev.question
+                littlePeerHistory.add(AiChatMessage(role = "user", text = "${ev.from}说：$peerTurnLabel"))
+                littlePeerHistory.add(AiChatMessage(role = "assistant", text = res.replyText))
+                while (littlePeerHistory.size > 24) {
+                    littlePeerHistory.removeAt(0)
+                }
+            }
             hubClient.replyToPeerQuery(
                 serverUrl = paired.serverUrl,
                 deviceToken = paired.deviceToken,
