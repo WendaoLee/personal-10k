@@ -95,7 +95,16 @@ data class HubMessagesPageDto(
     val latestId: Long = 0L,
     val messages: List<HubMessageDto> = emptyList(),
     val activeRun: HubActiveRunDto? = null,
-    val queued: List<HubQueuedItemDto> = emptyList()
+    val queued: List<HubQueuedItemDto> = emptyList(),
+    val hasMore: Boolean = false,
+    val unreadProactiveCount: Int = 0
+)
+
+data class HubProactivePageDto(
+    val totalCount: Int = 0,
+    val unreadCount: Int = 0,
+    val hasMore: Boolean = false,
+    val items: List<HubMessageDto> = emptyList()
 )
 
 data class HubHealthDto(
@@ -106,7 +115,8 @@ data class HubHealthDto(
     val hasActiveConversation: Boolean = false,
     val lastReflectionDate: String = "",
     val messageCount: Int = 0,
-    val contextReportCount: Int = 0
+    val contextReportCount: Int = 0,
+    val unreadProactiveCount: Int = 0
 )
 
 data class HubWikiBriefDto(
@@ -244,7 +254,8 @@ class BigJingjingClient {
                 hasActiveConversation = obj["hasActiveConversation"]?.jsonPrimitive?.booleanOrNull == true,
                 lastReflectionDate = obj["lastReflectionDate"]?.jsonPrimitive?.contentOrNull ?: "",
                 messageCount = obj["messageCount"]?.jsonPrimitive?.intOrNull ?: 0,
-                contextReportCount = obj["contextReportCount"]?.jsonPrimitive?.intOrNull ?: 0
+                contextReportCount = obj["contextReportCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                unreadProactiveCount = obj["unreadProactiveCount"]?.jsonPrimitive?.intOrNull ?: 0
             )
         }
     }
@@ -253,9 +264,15 @@ class BigJingjingClient {
         serverUrl: String,
         deviceToken: String,
         sinceId: Long = 0L,
-        limit: Int = 80
+        limit: Int = 80,
+        beforeId: Long = 0L
     ): HubMessagesPageDto = withContext(Dispatchers.IO) {
-        val url = "${hubBase(serverUrl)}/api/messages?sinceId=$sinceId&limit=$limit"
+        val query = buildString {
+            append("limit=").append(limit)
+            if (beforeId > 0L) append("&beforeId=").append(beforeId)
+            else if (sinceId > 0L) append("&sinceId=").append(sinceId)
+        }
+        val url = "${hubBase(serverUrl)}/api/messages?$query"
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $deviceToken")
@@ -267,6 +284,8 @@ class BigJingjingClient {
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val obj = json.parseToJsonElement(raw).jsonObject
             val latestId = obj["latestId"]?.jsonPrimitive?.longOrNull ?: 0L
+            val hasMore = obj["hasMore"]?.jsonPrimitive?.booleanOrNull == true
+            val unreadProactiveCount = obj["unreadProactiveCount"]?.jsonPrimitive?.intOrNull ?: 0
             val arr = obj["messages"]?.jsonArray?.mapNotNull { el ->
                 runCatching { parseMessageDto(el.jsonObject) }.getOrNull()
             }.orEmpty()
@@ -274,7 +293,106 @@ class BigJingjingClient {
                 runCatching { parseActiveRunDto(el.jsonObject) }.getOrNull()
             }?.takeIf { it.active }
             val queued = parseQueuedList(obj["queued"]?.let { runCatching { it.jsonArray }.getOrNull() })
-            HubMessagesPageDto(latestId = latestId, messages = arr, activeRun = activeRun, queued = queued)
+            HubMessagesPageDto(
+                latestId = latestId,
+                messages = arr,
+                activeRun = activeRun,
+                queued = queued,
+                hasMore = hasMore,
+                unreadProactiveCount = unreadProactiveCount
+            )
+        }
+    }
+
+    suspend fun fetchProactiveMessages(
+        serverUrl: String,
+        deviceToken: String,
+        status: String = "all",
+        beforeId: Long = 0L,
+        limit: Int = 60
+    ): HubProactivePageDto = withContext(Dispatchers.IO) {
+        val query = buildString {
+            append("status=").append(status)
+            append("&limit=").append(limit)
+            if (beforeId > 0L) append("&beforeId=").append(beforeId)
+        }
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/proactive?$query")
+            .header("Authorization", "Bearer $deviceToken")
+            .get()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (resp.code == 401) throw IllegalStateException("设备授权已失效，请重新配对")
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val items = obj["items"]?.jsonArray?.mapNotNull { el ->
+                runCatching { parseMessageDto(el.jsonObject) }.getOrNull()
+            }.orEmpty()
+            HubProactivePageDto(
+                totalCount = obj["totalCount"]?.jsonPrimitive?.intOrNull ?: items.size,
+                unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                hasMore = obj["hasMore"]?.jsonPrimitive?.booleanOrNull == true,
+                items = items
+            )
+        }
+    }
+
+    suspend fun markProactiveRead(
+        serverUrl: String,
+        deviceToken: String,
+        ids: List<Long> = emptyList(),
+        upToId: Long = 0L,
+        all: Boolean = false
+    ): Pair<Long, Int> = withContext(Dispatchers.IO) {
+        val bodyJson = buildString {
+            append("{")
+            var first = true
+            if (all) {
+                append("\"all\":true")
+                first = false
+            }
+            if (ids.isNotEmpty()) {
+                if (!first) append(",")
+                append("\"ids\":[").append(ids.joinToString(",")).append("]")
+                first = false
+            }
+            if (upToId > 0L) {
+                if (!first) append(",")
+                append("\"upToId\":").append(upToId)
+            }
+            append("}")
+        }
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/proactive/read")
+            .header("Authorization", "Bearer $deviceToken")
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val readAt = obj["readAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+            val unread = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0
+            readAt to unread
+        }
+    }
+
+    suspend fun cancelReminder(
+        serverUrl: String,
+        deviceToken: String,
+        reminderId: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/reminders/$reminderId")
+            .header("Authorization", "Bearer $deviceToken")
+            .delete()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val raw = resp.body?.string().orEmpty()
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            obj?.get("cancelled")?.jsonPrimitive?.booleanOrNull == true
         }
     }
 
@@ -905,6 +1023,7 @@ class BigJingjingClient {
         onRunStep: (runId: String, step: HubStepDto, statusNote: String) -> Unit = { _, _, _ -> },
         onRunDone: (runId: String, status: String, message: HubMessageDto?, error: String?) -> Unit = { _, _, _, _ -> },
         onQueueUpdated: (List<HubQueuedItemDto>) -> Unit = {},
+        onProactiveRead: (ids: List<Long>, upToId: Long, all: Boolean, readAt: Long, unreadCount: Int) -> Unit = { _, _, _, _, _ -> },
         onCallCreated: (Call) -> Unit = {}
     ) {
         val peerParam = if (peerTag.isNotBlank()) "&peer=$peerTag" else ""
@@ -975,6 +1094,15 @@ class BigJingjingClient {
                         val o = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
                         val list = parseQueuedList(o["queued"]?.let { runCatching { it.jsonArray }.getOrNull() })
                         onQueueUpdated(list)
+                    }
+                    "proactive_read" -> {
+                        val o = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
+                        val ids = o["ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull }.orEmpty()
+                        val upToId = o["upToId"]?.jsonPrimitive?.longOrNull ?: 0L
+                        val all = o["all"]?.jsonPrimitive?.booleanOrNull == true
+                        val readAt = o["readAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+                        val unreadCount = o["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0
+                        onProactiveRead(ids, upToId, all, readAt, unreadCount)
                     }
                 }
             }

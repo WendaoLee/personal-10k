@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -144,6 +145,11 @@ fun BigJingjingChatScreen(
     isSending: Boolean,
     isLoading: Boolean,
     connectionState: HubConnectionState = HubConnectionState.ONLINE,
+    connectionError: String? = null,
+    unreadProactiveCount: Int = 0,
+    hasMoreHistory: Boolean = false,
+    isLoadingOlder: Boolean = false,
+    scrollTargetId: Pair<Long, Long>? = null,
     queuedItems: List<HubQueuedItemDto> = emptyList(),
     isRecordingVoice: Boolean,
     isTranscribingVoice: Boolean,
@@ -160,7 +166,13 @@ fun BigJingjingChatScreen(
     onInterruptQueued: (String) -> Unit = {},
     onRetryFailed: (Long) -> Unit = {},
     onDismissFailed: (Long) -> Unit = {},
+    onRetryError: (Long) -> Unit = {},
+    onDismissError: (Long) -> Unit = {},
     onReconnectNow: () -> Unit = {},
+    onLoadOlder: () -> Unit = {},
+    onClearScrollTarget: () -> Unit = {},
+    onOpenProactiveInbox: () -> Unit = {},
+    onMarkProactiveRead: (Long) -> Unit = {},
     onNewTopic: () -> Unit,
     onSendTestPush: () -> Unit,
     onOpenUrl: (String) -> Unit = {},
@@ -284,6 +296,7 @@ fun BigJingjingChatScreen(
     val floatBtnShadow = if (palette.isDark) 0.dp else 5.dp
 
     var didInitialScroll by remember { mutableStateOf(false) }
+    var highlightedMsgId by remember { mutableStateOf<Long?>(null) }
     val isNearBottom by remember {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -295,18 +308,32 @@ fun BigJingjingChatScreen(
             }
         }
     }
-    val totalListCount = messages.size + if (isSending || streamingText.isNotBlank()) 1 else 0
+    val topHeaderOffset = if (hasMoreHistory) 1 else 0
+    val totalListCount = topHeaderOffset + messages.size + if (isSending || streamingText.isNotBlank()) 1 else 0
 
     LaunchedEffect(totalListCount) {
-        if (totalListCount > 0 && !didInitialScroll) {
+        if (totalListCount > 0 && !didInitialScroll && scrollTargetId == null) {
             listState.scrollToItem(totalListCount - 1, 100_000)
             didInitialScroll = true
         }
     }
 
     LaunchedEffect(messages.size, streamingText.length, liveSteps.size) {
-        if (totalListCount > 0 && didInitialScroll && isNearBottom) {
+        if (totalListCount > 0 && didInitialScroll && isNearBottom && scrollTargetId == null) {
             listState.scrollToItem(totalListCount - 1, 100_000)
+        }
+    }
+
+    LaunchedEffect(scrollTargetId, messages.size) {
+        val target = scrollTargetId ?: return@LaunchedEffect
+        val idx = messages.indexOfFirst { it.id == target.first }
+        if (idx >= 0) {
+            didInitialScroll = true
+            listState.animateScrollToItem(topHeaderOffset + idx)
+            highlightedMsgId = target.first
+            onClearScrollTarget()
+            delay(1800L)
+            if (highlightedMsgId == target.first) highlightedMsgId = null
         }
     }
 
@@ -420,15 +447,54 @@ fun BigJingjingChatScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (hasMoreHistory) {
+                        item(key = "hub_load_older") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(softFill)
+                                        .clickable(enabled = !isLoadingOlder) { onLoadOlder() }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isLoadingOlder) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = palette.accent
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isLoadingOlder) "加载中…" else "加载更早记录",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.ink2
+                                    )
+                                }
+                            }
+                        }
+                    }
                     items(messages, key = { it.id }) { msg ->
                         HubMessageItem(
                             msg = msg,
                             userBubbleBg = userBubbleBg,
                             cardBg = cardBg,
                             hairline = hairline,
+                            isSending = isSending,
+                            isHighlighted = highlightedMsgId == msg.id,
                             onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
                             onRetryFailed = onRetryFailed,
                             onDismissFailed = onDismissFailed,
+                            onRetryError = onRetryError,
+                            onDismissError = onDismissError,
+                            onMarkProactiveRead = onMarkProactiveRead,
                             onOpenUrl = onOpenUrl
                         )
                     }
@@ -540,45 +606,99 @@ fun BigJingjingChatScreen(
                     }
                 }
 
-                // Minimal self-evident pill ONLY when offline or reconnecting (zero layout jump, zero clutter when online)
+                // Self-evident status pill: clickable Retry whenever offline, reconnecting, or connection error;
+                // otherwise compact unread proactive inbox shortcut when unread pushes exist
+                val showConnIssue = connectionState != HubConnectionState.ONLINE || !connectionError.isNullOrBlank()
                 AnimatedVisibility(
-                    visible = connectionState != HubConnectionState.ONLINE,
+                    visible = showConnIssue || unreadProactiveCount > 0,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(180))
                 ) {
-                    val isOffline = connectionState == HubConnectionState.OFFLINE
-                    val pillColor = if (isOffline) Color(0xFFEA580C) else palette.accent
-                    Row(
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(cardBg.copy(alpha = 0.95f))
-                            .border(0.6.dp, pillColor.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
-                            .clickable(enabled = isOffline) { onReconnectNow() }
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (!isOffline) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(10.dp),
-                                strokeWidth = 1.4.dp,
+                    if (showConnIssue) {
+                        val isOffline = connectionState == HubConnectionState.OFFLINE
+                        val pillColor = if (isOffline || !connectionError.isNullOrBlank()) Color(0xFFEA580C) else palette.accent
+                        Row(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(cardBg.copy(alpha = 0.96f))
+                                .border(0.6.dp, pillColor.copy(alpha = 0.38f), RoundedCornerShape(999.dp))
+                                .clickable { onReconnectNow() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (connectionState == HubConnectionState.RECONNECTING && connectionError.isNullOrBlank()) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(10.dp),
+                                    strokeWidth = 1.4.dp,
+                                    color = pillColor
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(pillColor)
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    isOffline -> "连接已断开"
+                                    !connectionError.isNullOrBlank() -> "连接失败"
+                                    else -> "重连云端…"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = pillColor
                             )
-                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(pillColor.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "重试",
+                                    tint = pillColor,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "重试",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pillColor
+                                )
+                            }
+                        }
+                    } else if (unreadProactiveCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(cardBg.copy(alpha = 0.96f))
+                                .border(0.6.dp, palette.teal.copy(alpha = 0.38f), RoundedCornerShape(999.dp))
+                                .clickable { onOpenProactiveInbox() }
+                                .padding(horizontal = 11.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(pillColor)
+                                    .background(palette.teal)
+                            )
+                            Text(
+                                text = "$unreadProactiveCount 条未读推送",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.teal
                             )
                         }
-                        Text(
-                            text = if (isOffline) "离线 · 本地缓存" else "重连云端…",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = pillColor
-                        )
                     }
                 }
             }
@@ -970,9 +1090,14 @@ private fun HubMessageItem(
     userBubbleBg: Color,
     cardBg: Color,
     hairline: Color,
+    isSending: Boolean = false,
+    isHighlighted: Boolean = false,
     onCopy: () -> Unit,
     onRetryFailed: (Long) -> Unit = {},
     onDismissFailed: (Long) -> Unit = {},
+    onRetryError: (Long) -> Unit = {},
+    onDismissError: (Long) -> Unit = {},
+    onMarkProactiveRead: (Long) -> Unit = {},
     onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -1083,13 +1208,96 @@ private fun HubMessageItem(
             }
         }
 
+        msg.kind == "error_local" -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BigJingjingPetAvatar(
+                        state = JingjingState.BLOCKED,
+                        size = 28.dp,
+                        interactive = false,
+                        allowSleep = false,
+                        framed = true
+                    )
+                    Text("大鲸鲸", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.negative)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.negative.copy(alpha = 0.08f))
+                        .border(0.6.dp, palette.negative.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = msg.text,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        color = palette.negative
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.negative.copy(alpha = if (isSending) 0.08f else 0.15f))
+                                .clickable(enabled = !isSending) { onRetryError(msg.id) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "重试",
+                                tint = palette.negative.copy(alpha = if (isSending) 0.5f else 1f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "重试",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.negative.copy(alpha = if (isSending) 0.5f else 1f)
+                            )
+                        }
+                        Text(
+                            text = "关闭",
+                            fontSize = 12.sp,
+                            color = palette.ink3,
+                            modifier = Modifier
+                                .clickable { onDismissError(msg.id) }
+                                .padding(horizontal = 4.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         msg.kind == "proactive" -> {
+            val isUnread = msg.readAt == null
+            val borderColor by animateColorAsState(
+                targetValue = when {
+                    isHighlighted -> palette.teal
+                    isUnread -> palette.teal.copy(alpha = 0.55f)
+                    else -> palette.teal.copy(alpha = 0.28f)
+                },
+                animationSpec = tween(320),
+                label = "proactiveBorder"
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(cardBg)
-                    .border(0.6.dp, palette.teal.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    .background(if (isHighlighted) palette.teal.copy(alpha = 0.09f) else cardBg)
+                    .border(if (isHighlighted) 1.2.dp else 0.6.dp, borderColor, RoundedCornerShape(16.dp))
+                    .clickable(enabled = isUnread) { onMarkProactiveRead(msg.id) }
                     .padding(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1098,7 +1306,7 @@ private fun HubMessageItem(
                         .width(3.dp)
                         .height(42.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(palette.teal)
+                        .background(if (isUnread) palette.teal else palette.teal.copy(alpha = 0.45f))
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -1106,15 +1314,28 @@ private fun HubMessageItem(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = msg.title.ifBlank { msg.sourceLabel.ifBlank { "主动提醒" } },
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isUnread) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.teal)
+                                )
+                            }
+                            Text(
+                                text = msg.title.ifBlank { msg.sourceLabel.ifBlank { "主动提醒" } },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         if (timeLabel.isNotEmpty()) {
                             Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
                         }

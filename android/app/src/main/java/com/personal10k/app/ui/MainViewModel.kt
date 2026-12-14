@@ -57,6 +57,7 @@ import com.personal10k.app.data.security.ThemeMode
 import com.personal10k.app.data.update.AppReleaseInfo
 import com.personal10k.app.data.update.AppUpdater
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,6 +69,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -276,6 +278,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hubConnectionState = MutableStateFlow(HubConnectionState.ONLINE)
     val hubConnectionState: StateFlow<HubConnectionState> = _hubConnectionState.asStateFlow()
+
+    private val _hubConnectionError = MutableStateFlow<String?>(null)
+    val hubConnectionError: StateFlow<String?> = _hubConnectionError.asStateFlow()
+
+    private val _hubProactiveMessages = MutableStateFlow<List<HubMessageDto>>(emptyList())
+    val hubProactiveMessages: StateFlow<List<HubMessageDto>> = _hubProactiveMessages.asStateFlow()
+
+    private val _isHubLoadingProactive = MutableStateFlow(false)
+    val isHubLoadingProactive: StateFlow<Boolean> = _isHubLoadingProactive.asStateFlow()
+
+    private val _hubHasMoreHistory = MutableStateFlow(false)
+    val hubHasMoreHistory: StateFlow<Boolean> = _hubHasMoreHistory.asStateFlow()
+
+    private val _isHubLoadingOlder = MutableStateFlow(false)
+    val isHubLoadingOlder: StateFlow<Boolean> = _isHubLoadingOlder.asStateFlow()
+
+    private val _hubScrollTargetId = MutableStateFlow<Pair<Long, Long>?>(null)
+    val hubScrollTargetId: StateFlow<Pair<Long, Long>?> = _hubScrollTargetId.asStateFlow()
+
+    private val hubCacheHydrated = CompletableDeferred<Unit>()
+
+    private data class FailedAiTurn(
+        val userMsgId: String,
+        val text: String,
+        val images: List<EncodedImage>,
+        val docs: List<AttachedDocument>
+    )
+    private val failedAiTurns = java.util.concurrent.ConcurrentHashMap<String, FailedAiTurn>()
+    private val failedHubCloudTurns = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
     private val _hubQueuedItems = MutableStateFlow<List<HubQueuedItemDto>>(emptyList())
     val hubQueuedItems: StateFlow<List<HubQueuedItemDto>> = _hubQueuedItems.asStateFlow()
@@ -808,10 +839,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _authExpired.value = false
             _lastSyncTime.value = null
             _hubMessages.value = emptyList()
+            _hubProactiveMessages.value = emptyList()
             _hubMemorySnapshot.value = null
             _hubQueuedItems.value = emptyList()
+            _hubConnectionError.value = null
             _hubUnreadCount.value = 0
             pendingHubSends.clear()
+            failedHubCloudTurns.clear()
             withContext(Dispatchers.IO) {
                 runCatching { hubCacheDao.clearMessages() }
                 runCatching { hubCacheDao.clearKv() }
@@ -1660,6 +1694,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 val errText = e.message ?: "请求 DeepSeek 失败，请检查网络或 API Key"
+                failedAiTurns[assistantMsgId] = FailedAiTurn(
+                    userMsgId = userMsg.id,
+                    text = text,
+                    images = images,
+                    docs = docs
+                )
                 _aiMessages.value = _aiMessages.value.map { m ->
                     if (m.id != assistantMsgId) m
                     else m.copy(
@@ -1700,6 +1740,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 persistActiveSessionAndSync()
             }
         }
+    }
+
+    fun retryAiMessage(errorMsgId: String) {
+        if (_isAiSending.value) return
+        val cur = _aiMessages.value
+        val errIdx = cur.indexOfFirst { it.id == errorMsgId }
+        if (errIdx < 0) return
+
+        val saved = failedAiTurns.remove(errorMsgId)
+        val prevUser = if (saved != null) {
+            cur.firstOrNull { it.id == saved.userMsgId }
+        } else {
+            cur.take(errIdx).lastOrNull { it.role == "user" }
+        }
+        val retryText = saved?.text?.ifBlank { prevUser?.text.orEmpty() } ?: prevUser?.text.orEmpty()
+        val retryImages = saved?.images.orEmpty()
+        val retryDocs = saved?.docs.orEmpty()
+        if (retryText.isBlank() && retryImages.isEmpty() && retryDocs.isEmpty()) return
+
+        val idsToDrop = buildSet {
+            add(errorMsgId)
+            if (prevUser != null) add(prevUser.id)
+        }
+        _aiMessages.value = cur.filterNot { it.id in idsToDrop }
+        if (retryImages.isNotEmpty()) _aiPendingImages.value = retryImages
+        if (retryDocs.isNotEmpty()) _aiPendingDocs.value = retryDocs
+        sendAiMessage(retryText)
     }
 
     fun recordAiDraftCardRendered(msgId: String, renderedCount: Int, committedCount: Int) {
@@ -1890,17 +1957,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun hydrateBigJingjingCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val cachedRows = hubCacheDao.getRecentMessages(200)
-                if (cachedRows.isNotEmpty() && _hubMessages.value.isEmpty()) {
-                    _hubMessages.value = cachedRows.map { entityToHubMessageDto(it) }
+            try {
+                runCatching {
+                    val cachedRows = hubCacheDao.getRecentMessages(250)
+                    if (cachedRows.isNotEmpty()) {
+                        val dtos = cachedRows.map { entityToHubMessageDto(it) }
+                        // ALWAYS merge cached history with any live/SSE messages instead of discarding when non-empty!
+                        mergeHubMessages(dtos, persist = false)
+                    }
                 }
-            }
-            runCatching {
-                val memKv = hubCacheDao.getKv("memory_snapshot")
-                if (memKv != null && _hubMemorySnapshot.value == null) {
-                    _hubMemorySnapshot.value = hubClient.parseMemorySummaryJson(memKv.valueJson)
+                runCatching {
+                    val memKv = hubCacheDao.getKv("memory_snapshot")
+                    if (memKv != null && _hubMemorySnapshot.value == null) {
+                        _hubMemorySnapshot.value = hubClient.parseMemorySummaryJson(memKv.valueJson)
+                    }
                 }
+            } finally {
+                hubCacheHydrated.complete(Unit)
             }
         }
     }
@@ -1973,7 +2046,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeChatPersona.value = clean
         creds.setActiveChatPersona(clean)
         if (clean == "big") {
-            _hubUnreadCount.value = 0
             refreshBigJingjing(silent = true)
             if (hubSseJob?.isActive != true) startHubSseCollector()
             if (showToast) _banner.value = UiBanner("已切换为大鲸鲸（云端总管家）")
@@ -1990,14 +2062,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setViewingBigJingjing(viewing: Boolean) {
         isViewingBigJingjing = viewing
         if (viewing) {
-            _hubUnreadCount.value = 0
-            val maxId = _hubMessages.value.maxOfOrNull { it.id } ?: 0L
+            val maxId = _hubMessages.value.filter { it.id > 0L }.maxOfOrNull { it.id } ?: 0L
             if (maxId > creds.getHubLastNotifiedId()) {
                 creds.setHubLastNotifiedId(maxId)
             }
-            if (_hubMessages.value.isEmpty()) {
-                refreshBigJingjing(silent = true)
-            }
+            refreshBigJingjing(silent = true)
         }
     }
 
@@ -2014,45 +2083,246 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun reconnectBigJingjingNow() {
+        if (_credentials.value == null) return
+        _hubConnectionError.value = null
+        _hubConnectionState.value = if (isNetworkCurrentlyAvailable()) {
+            HubConnectionState.RECONNECTING
+        } else {
+            HubConnectionState.OFFLINE
+        }
+        nudgeHubReconnect()
+        refreshBigJingjing(silent = false)
+    }
+
     fun refreshBigJingjing(silent: Boolean = false) {
         val paired = _credentials.value ?: return
         if (!isNetworkCurrentlyAvailable()) {
             _hubConnectionState.value = HubConnectionState.OFFLINE
+            _hubConnectionError.value = "当前处于离线状态"
             if (!silent) _banner.value = UiBanner("当前离线，已展示本地缓存记录")
             return
         }
         viewModelScope.launch {
+            hubCacheHydrated.await()
             if (!silent) _isHubLoading.value = true
             try {
                 val health = runCatching { hubClient.fetchHealth(paired.serverUrl) }.getOrNull()
                 if (health != null) _hubHealth.value = health
-                val localMaxId = _hubMessages.value.filter { it.id > 0L }.maxOfOrNull { it.id } ?: 0L
+                // Always fetch the latest 120-message window (sinceId = 0) so any missed intermediate
+                // proactive pushes or startup race gaps self-heal automatically and history is never swallowed!
                 val page = hubClient.fetchMessages(
                     serverUrl = paired.serverUrl,
                     deviceToken = paired.deviceToken,
-                    sinceId = if (localMaxId > 0L) localMaxId else 0L,
+                    sinceId = 0L,
                     limit = 120
                 )
+                val prevLastNotified = creds.getHubLastNotifiedId()
                 if (page.messages.isNotEmpty()) {
-                    mergeHubMessages(page.messages)
+                    mergeHubMessages(page.messages, persist = true)
                 }
+                _hubHasMoreHistory.value = page.hasMore
+                _hubUnreadCount.value = page.unreadProactiveCount
                 _hubQueuedItems.value = page.queued
+                _hubConnectionError.value = null
+                _hubConnectionState.value = HubConnectionState.ONLINE
                 reconcileActiveRun(page.activeRun ?: HubActiveRunDto(active = false))
+
                 val latestId = page.latestId
-                val lastNotified = creds.getHubLastNotifiedId()
-                if (lastNotified == 0L && latestId > 0L) {
+                if (prevLastNotified == 0L && latestId > 0L) {
                     creds.setHubLastNotifiedId(latestId)
-                } else if (isViewingBigJingjing && latestId > lastNotified) {
+                } else if (isViewingBigJingjing && latestId > prevLastNotified) {
                     creds.setHubLastNotifiedId(latestId)
-                    _hubUnreadCount.value = 0
+                } else if (!isViewingBigJingjing && prevLastNotified > 0L) {
+                    // Surface newly arrived proactive pushes discovered during foreground refresh while on other tabs
+                    val newlyArrived = page.messages.filter {
+                        it.id > prevLastNotified && (it.kind == "proactive" || it.kind == "context_ingest") && it.role != "user"
+                    }
+                    for (m in newlyArrived) {
+                        HubNotificationHelper.notifyMessageIfNew(getApplication(), m, creds)
+                    }
                 }
             } catch (e: Exception) {
-                if (!isNetworkCurrentlyAvailable()) {
-                    _hubConnectionState.value = HubConnectionState.OFFLINE
+                val errMsg = e.message ?: "连接云端大鲸鲸失败"
+                _hubConnectionError.value = errMsg
+                _hubConnectionState.value = if (!isNetworkCurrentlyAvailable()) {
+                    HubConnectionState.OFFLINE
+                } else {
+                    HubConnectionState.RECONNECTING
                 }
-                if (!silent) _banner.value = UiBanner("连接云端大鲸鲸失败：${e.message}", isError = true)
+                if (!silent) _banner.value = UiBanner("连接云端大鲸鲸失败：$errMsg", isError = true)
             } finally {
                 _isHubLoading.value = false
+            }
+        }
+    }
+
+    fun loadOlderBigJingjingMessages() {
+        val paired = _credentials.value ?: return
+        if (_isHubLoadingOlder.value || !_hubHasMoreHistory.value) return
+        val oldestId = _hubMessages.value.filter { it.id > 0L }.minOfOrNull { it.id } ?: return
+        if (oldestId <= 1L) {
+            _hubHasMoreHistory.value = false
+            return
+        }
+        viewModelScope.launch {
+            _isHubLoadingOlder.value = true
+            try {
+                val page = hubClient.fetchMessages(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    beforeId = oldestId,
+                    limit = 80
+                )
+                if (page.messages.isNotEmpty()) {
+                    mergeHubMessages(page.messages, persist = true)
+                }
+                _hubHasMoreHistory.value = page.hasMore
+            } catch (e: Exception) {
+                _banner.value = UiBanner("加载更早历史失败：${e.message}", isError = true)
+            } finally {
+                _isHubLoadingOlder.value = false
+            }
+        }
+    }
+
+    fun loadBigJingjingProactive(status: String = "all") {
+        val paired = _credentials.value ?: return
+        viewModelScope.launch {
+            _isHubLoadingProactive.value = true
+            try {
+                val page = hubClient.fetchProactiveMessages(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    status = status,
+                    limit = 80
+                )
+                _hubUnreadCount.value = page.unreadCount
+                if (status == "all") {
+                    _hubProactiveMessages.value = page.items.sortedByDescending { it.id }
+                }
+                if (page.items.isNotEmpty()) {
+                    mergeHubMessages(page.items, persist = true)
+                }
+            } catch (e: Exception) {
+                // Keep cached proactive messages visible if offline
+                _hubConnectionError.value = e.message ?: "刷新主动消息失败"
+            } finally {
+                _isHubLoadingProactive.value = false
+            }
+        }
+    }
+
+    fun markProactiveMessageRead(messageId: Long) {
+        if (messageId <= 0L) return
+        val now = System.currentTimeMillis()
+        applyLocalProactiveRead(ids = listOf(messageId), upToId = 0L, all = false, readAt = now)
+        val paired = _credentials.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val (serverReadAt, unread) = hubClient.markProactiveRead(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    ids = listOf(messageId)
+                )
+                applyLocalProactiveRead(ids = listOf(messageId), upToId = 0L, all = false, readAt = serverReadAt)
+                _hubUnreadCount.value = unread
+            }
+        }
+    }
+
+    fun markAllProactiveRead() {
+        val now = System.currentTimeMillis()
+        applyLocalProactiveRead(ids = emptyList(), upToId = 0L, all = true, readAt = now)
+        _hubUnreadCount.value = 0
+        val paired = _credentials.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val (serverReadAt, unread) = hubClient.markProactiveRead(
+                    serverUrl = paired.serverUrl,
+                    deviceToken = paired.deviceToken,
+                    all = true
+                )
+                applyLocalProactiveRead(ids = emptyList(), upToId = 0L, all = true, readAt = serverReadAt)
+                _hubUnreadCount.value = unread
+            }
+        }
+    }
+
+    private fun applyLocalProactiveRead(ids: List<Long>, upToId: Long, all: Boolean, readAt: Long) {
+        val idSet = ids.toSet()
+        fun matches(m: HubMessageDto): Boolean {
+            if (m.kind != "proactive" || m.readAt != null) return false
+            return all || (idSet.isNotEmpty() && m.id in idSet) || (upToId > 0L && m.id <= upToId)
+        }
+        val changed = mutableListOf<HubMessageDto>()
+        _hubMessages.update { cur ->
+            cur.map { m ->
+                if (matches(m)) {
+                    val u = m.copy(readAt = readAt)
+                    changed.add(u)
+                    u
+                } else m
+            }
+        }
+        _hubProactiveMessages.update { cur ->
+            cur.map { m -> if (matches(m)) m.copy(readAt = readAt) else m }
+        }
+        if (changed.isNotEmpty()) {
+            persistHubMessagesToCache(changed)
+        }
+        _hubUnreadCount.value = _hubProactiveMessages.value.count { it.kind == "proactive" && it.readAt == null }
+    }
+
+    fun jumpToHubMessage(messageId: Long) {
+        if (messageId <= 0L) return
+        markProactiveMessageRead(messageId)
+        viewModelScope.launch {
+            if (_hubMessages.value.none { it.id == messageId }) {
+                // Backfill older pages so the target proactive message is guaranteed to be in the timeline
+                val paired = _credentials.value
+                if (paired != null) {
+                    var pages = 0
+                    while (_hubMessages.value.none { it.id == messageId } && pages < 4) {
+                        val oldestId = _hubMessages.value.filter { it.id > 0L }.minOfOrNull { it.id } ?: break
+                        if (oldestId <= messageId) break
+                        val page = runCatching {
+                            hubClient.fetchMessages(
+                                serverUrl = paired.serverUrl,
+                                deviceToken = paired.deviceToken,
+                                beforeId = oldestId,
+                                limit = 80
+                            )
+                        }.getOrNull() ?: break
+                        if (page.messages.isEmpty()) break
+                        mergeHubMessages(page.messages, persist = true)
+                        _hubHasMoreHistory.value = page.hasMore
+                        pages++
+                    }
+                }
+                if (_hubMessages.value.none { it.id == messageId }) {
+                    _hubProactiveMessages.value.firstOrNull { it.id == messageId }?.let {
+                        mergeHubMessage(it)
+                    }
+                }
+            }
+            _hubScrollTargetId.value = messageId to System.nanoTime()
+        }
+    }
+
+    fun clearHubScrollTarget() {
+        _hubScrollTargetId.value = null
+    }
+
+    fun cancelBigJingjingReminder(reminderId: String) {
+        val paired = _credentials.value ?: return
+        viewModelScope.launch {
+            try {
+                hubClient.cancelReminder(paired.serverUrl, paired.deviceToken, reminderId)
+                _banner.value = UiBanner("已取消该定时提醒")
+                loadBigJingjingMemory()
+            } catch (e: Exception) {
+                _banner.value = UiBanner("取消提醒失败：${e.message}", isError = true)
             }
         }
     }
@@ -2077,6 +2347,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hubSseJob?.cancel()
         runCatching { hubSseCall?.cancel() }
         hubSseJob = viewModelScope.launch(Dispatchers.IO) {
+            hubCacheHydrated.await()
             var backoffMs = 1_500L
             while (isActive) {
                 val paired = _credentials.value
@@ -2089,7 +2360,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     delay(3_000L)
                     continue
                 }
-                if (_hubConnectionState.value != HubConnectionState.ONLINE) {
+                val wasDisconnected = _hubConnectionState.value != HubConnectionState.ONLINE
+                if (wasDisconnected) {
                     _hubConnectionState.value = HubConnectionState.RECONNECTING
                 }
                 val sinceId = maxOf(
@@ -2105,14 +2377,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         onConnected = {
                             backoffMs = 1_500L
                             _hubConnectionState.value = HubConnectionState.ONLINE
+                            _hubConnectionError.value = null
+                            if (wasDisconnected) {
+                                refreshBigJingjing(silent = true)
+                            }
                         },
                         onMessage = { msg ->
                             mergeHubMessage(msg)
                             val shouldAlert = (msg.kind == "proactive" || msg.kind == "context_ingest") && msg.role != "user"
+                            if (msg.kind == "proactive" && msg.readAt == null) {
+                                _hubUnreadCount.value = _hubProactiveMessages.value.count { it.kind == "proactive" && it.readAt == null }
+                            }
                             if (isViewingBigJingjing) {
                                 if (msg.id > creds.getHubLastNotifiedId()) creds.setHubLastNotifiedId(msg.id)
                             } else if (shouldAlert) {
-                                _hubUnreadCount.value += 1
                                 HubNotificationHelper.notifyMessageIfNew(getApplication(), msg, creds)
                             }
                         },
@@ -2136,10 +2414,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         onQueueUpdated = { queued ->
                             _hubQueuedItems.value = queued
                         },
+                        onProactiveRead = { ids, upToId, all, readAt, unreadCount ->
+                            applyLocalProactiveRead(ids, upToId, all, readAt)
+                            _hubUnreadCount.value = unreadCount
+                        },
                         onCallCreated = { hubSseCall = it }
                     )
-                } catch (_: Exception) {
-                    // auto-reconnect silently
+                } catch (e: Exception) {
+                    if (isActive) {
+                        _hubConnectionError.value = e.message ?: "与云端连接中断"
+                    }
                 }
                 if (!isActive) break
                 _hubConnectionState.value = if (isNetworkCurrentlyAvailable()) {
@@ -2185,10 +2469,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (alreadyOnServer) {
                     pendingHubSends.remove(p.localId)
-                    _hubMessages.value = _hubMessages.value.filterNot { it.id == p.localId }
+                    _hubMessages.update { cur -> cur.filterNot { it.id == p.localId } }
                 } else if (hubChatJob?.isActive != true) {
-                    _hubMessages.value = _hubMessages.value.map { m ->
-                        if (m.id == p.localId) m.copy(kind = "failed_local", sourceLabel = "发送失败 · 点重试") else m
+                    _hubMessages.update { cur ->
+                        cur.map { m ->
+                            if (m.id == p.localId) m.copy(kind = "failed_local", sourceLabel = "发送失败 · 点重试") else m
+                        }
                     }
                 }
             }
@@ -2225,6 +2511,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun applyCloudRunDone(runId: String, status: String, msg: HubMessageDto?, err: String?) {
         if (msg != null) {
+            // Clear any transient local error cards when a real reply succeeds
+            clearLocalHubErrorCards()
             mergeHubMessage(msg)
             if (msg.id > creds.getHubLastNotifiedId()) {
                 creds.setHubLastNotifiedId(msg.id)
@@ -2234,8 +2522,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearHubStreamingUiState()
         }
         if (status == "error" && !err.isNullOrBlank()) {
+            appendLocalHubErrorCard(err)
             _banner.value = UiBanner("大鲸鲸回复失败：$err", isError = true)
         }
+    }
+
+    private fun clearLocalHubErrorCards() {
+        if (_hubMessages.value.none { it.kind == "error_local" }) return
+        failedHubCloudTurns.clear()
+        _hubMessages.update { cur -> cur.filterNot { it.kind == "error_local" } }
+    }
+
+    private fun appendLocalHubErrorCard(errMsg: String, explicitPrompt: String = "") {
+        val promptToRetry = explicitPrompt.ifBlank {
+            _hubMessages.value.lastOrNull { it.role == "user" && it.kind != "failed_local" }?.text.orEmpty()
+        }
+        val errId = -System.currentTimeMillis()
+        if (promptToRetry.isNotBlank()) {
+            failedHubCloudTurns[errId] = promptToRetry
+        }
+        val errCard = HubMessageDto(
+            id = errId,
+            role = "assistant",
+            kind = "error_local",
+            sourceLabel = "大鲸鲸 · 连接或回复异常",
+            title = "回复失败",
+            text = errMsg,
+            createdAt = -errId
+        )
+        _hubMessages.update { cur -> cur.filterNot { it.kind == "error_local" } + errCard }
+    }
+
+    fun retryBigJingjingError(errorLocalId: Long) {
+        if (_isHubSending.value) return
+        val prompt = failedHubCloudTurns.remove(errorLocalId)
+            ?: _hubMessages.value.lastOrNull { it.role == "user" && it.kind != "failed_local" }?.text.orEmpty()
+        _hubMessages.update { cur -> cur.filterNot { it.id == errorLocalId || it.kind == "error_local" } }
+        _hubConnectionError.value = null
+        if (prompt.isNotBlank()) {
+            sendBigJingjingMessage(prompt)
+        } else {
+            reconnectBigJingjingNow()
+        }
+    }
+
+    fun dismissBigJingjingError(errorLocalId: Long) {
+        failedHubCloudTurns.remove(errorLocalId)
+        _hubMessages.update { cur -> cur.filterNot { it.id == errorLocalId } }
     }
 
     private fun clearHubStreamingUiState() {
@@ -2253,35 +2586,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val toRemove = pendingHubSends.values.filter { it.userSavedOnServer || serverUserMsgId > 0L }.map { it.localId }
         if (toRemove.isNotEmpty()) {
             for (id in toRemove) pendingHubSends.remove(id)
-            _hubMessages.value = _hubMessages.value.filterNot { it.id in toRemove }
+            _hubMessages.update { cur -> cur.filterNot { it.id in toRemove } }
         }
     }
 
-    private fun mergeHubMessages(msgs: List<HubMessageDto>) {
+    private fun mergeHubMessages(msgs: List<HubMessageDto>, persist: Boolean = true) {
         if (msgs.isEmpty()) return
-        val map = LinkedHashMap<Long, HubMessageDto>()
-        for (m in _hubMessages.value) map[m.id] = m
-        for (m in msgs) {
-            if (m.id > 0L) map[m.id] = m
+        _hubMessages.update { cur ->
+            val map = LinkedHashMap<Long, HubMessageDto>(cur.size + msgs.size)
+            for (m in cur) map[m.id] = m
+            for (m in msgs) {
+                if (m.id > 0L) map[m.id] = m
+            }
+            val sortedReal = map.values.filter { it.id > 0L }.sortedBy { it.id }
+            val localPending = map.values.filter { it.id < 0L }.sortedBy { it.createdAt }
+            sortedReal + localPending
         }
-        val sortedReal = map.values.filter { it.id > 0L }.sortedBy { it.id }
-        val localPending = map.values.filter { it.id < 0L }.sortedBy { it.createdAt }
-        _hubMessages.value = sortedReal + localPending
-        persistHubMessagesToCache(msgs)
+        val incomingProactive = msgs.filter { it.id > 0L && it.kind == "proactive" }
+        if (incomingProactive.isNotEmpty()) {
+            _hubProactiveMessages.update { cur ->
+                val map = LinkedHashMap<Long, HubMessageDto>(cur.size + incomingProactive.size)
+                for (m in cur) map[m.id] = m
+                for (m in incomingProactive) map[m.id] = m
+                map.values.sortedByDescending { it.id }
+            }
+        }
+        if (persist) {
+            persistHubMessagesToCache(msgs)
+        }
     }
 
     private fun mergeHubMessage(msg: HubMessageDto) {
         if (msg.id <= 0L) return
-        val cur = _hubMessages.value
-        val updated = if (cur.any { it.id == msg.id }) {
-            cur.map { if (it.id == msg.id) msg else it }
-        } else {
-            val real = (cur.filter { it.id > 0L } + msg).sortedBy { it.id }
-            val local = cur.filter { it.id < 0L }.sortedBy { it.createdAt }
-            real + local
-        }
-        _hubMessages.value = updated
-        persistHubMessagesToCache(listOf(msg))
+        mergeHubMessages(listOf(msg), persist = true)
     }
 
     fun attachHubImages(uris: List<Uri>) {
@@ -2659,7 +2996,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissFailedBigJingjingMessage(localId: Long) {
         pendingHubSends.remove(localId)
-        _hubMessages.value = _hubMessages.value.filterNot { it.id == localId }
+        _hubMessages.update { cur -> cur.filterNot { it.id == localId } }
     }
 
     private fun dispatchBigJingjingSend(pending: PendingHubSend) {
@@ -2674,6 +3011,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val previewText = if (displayParts.isNotEmpty()) "${displayParts.joinToString(" ")}\n$effectiveText" else effectiveText
 
         pendingHubSends[pending.localId] = pending
+        clearLocalHubErrorCards()
         val optimisticMsg = HubMessageDto(
             id = pending.localId,
             role = "user",
@@ -2682,7 +3020,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             text = previewText,
             createdAt = -pending.localId
         )
-        _hubMessages.value = _hubMessages.value.filterNot { it.id == pending.localId } + optimisticMsg
+        _hubMessages.update { cur -> cur.filterNot { it.id == pending.localId } + optimisticMsg }
 
         if (!isNetworkCurrentlyAvailable()) {
             _hubConnectionState.value = HubConnectionState.OFFLINE
@@ -2711,7 +3049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onUserSaved = { userMsg ->
                         confirmedSaved = true
                         pendingHubSends.remove(pending.localId)
-                        _hubMessages.value = _hubMessages.value.filterNot { it.id == pending.localId }
+                        _hubMessages.update { cur -> cur.filterNot { it.id == pending.localId } }
                         mergeHubMessage(userMsg)
                     },
                     onDelta = { acc ->
@@ -2726,20 +3064,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onQueued = { queuedList ->
                         confirmedSaved = true
                         pendingHubSends.remove(pending.localId)
-                        _hubMessages.value = _hubMessages.value.filterNot { it.id == pending.localId }
+                        _hubMessages.update { cur -> cur.filterNot { it.id == pending.localId } }
                         _hubQueuedItems.value = queuedList
                     },
                     onActiveRunConflict = { activeRun ->
                         confirmedSaved = true
                         hubChatStreamDetached = true
                         pendingHubSends.remove(pending.localId)
-                        _hubMessages.value = _hubMessages.value.filterNot { it.id == pending.localId }
+                        _hubMessages.update { cur -> cur.filterNot { it.id == pending.localId } }
                         reconcileActiveRun(activeRun)
                         nudgeHubReconnect()
                     },
                     onDone = { savedMsg, err ->
                         pendingHubSends.remove(pending.localId)
-                        _hubMessages.value = _hubMessages.value.filterNot { it.id == pending.localId }
+                        _hubMessages.update { cur -> cur.filterNot { it.id == pending.localId } }
                         applyCloudRunDone(activeCloudRunId, if (err.isNullOrBlank()) "done" else "error", savedMsg, err)
                     },
                     onDisconnected = { _ ->
@@ -2760,13 +3098,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 refreshBigJingjing(silent = true)
                             }
                         } else {
-                            _hubMessages.value = _hubMessages.value.map { m ->
-                                if (m.id == pending.localId) {
-                                    m.copy(
-                                        kind = if (isNetworkCurrentlyAvailable()) "sending_local" else "failed_local",
-                                        sourceLabel = if (isNetworkCurrentlyAvailable()) "网络重连核对中…" else "离线未发送 · 点重试"
-                                    )
-                                } else m
+                            _hubMessages.update { cur ->
+                                cur.map { m ->
+                                    if (m.id == pending.localId) {
+                                        m.copy(
+                                            kind = if (isNetworkCurrentlyAvailable()) "sending_local" else "failed_local",
+                                            sourceLabel = if (isNetworkCurrentlyAvailable()) "网络重连核对中…" else "离线未发送 · 点重试"
+                                        )
+                                    } else m
+                                }
                             }
                             if (isNetworkCurrentlyAvailable()) {
                                 _hubStatusNote.value = "网络波动，正在核对发送状态…"
@@ -2779,10 +3119,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     onError = { errMsg ->
                         if (!confirmedSaved) {
-                            _hubMessages.value = _hubMessages.value.map { m ->
-                                if (m.id == pending.localId) m.copy(kind = "failed_local", sourceLabel = "发送失败 · 点重试") else m
+                            _hubMessages.update { cur ->
+                                cur.map { m ->
+                                    if (m.id == pending.localId) m.copy(kind = "failed_local", sourceLabel = "发送失败 · 点重试") else m
+                                }
                             }
+                        } else {
+                            appendLocalHubErrorCard(errMsg, explicitPrompt = pending.text)
                         }
+                        _hubConnectionError.value = errMsg
                         _banner.value = UiBanner("大鲸鲸回复失败：$errMsg", isError = true)
                         clearHubStreamingUiState()
                     }
@@ -2796,8 +3141,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         HubConnectionState.OFFLINE
                     }
                     if (!confirmedSaved && !isNetworkCurrentlyAvailable()) {
-                        _hubMessages.value = _hubMessages.value.map { m ->
-                            if (m.id == pending.localId) m.copy(kind = "failed_local", sourceLabel = "离线未发送 · 点重试") else m
+                        _hubMessages.update { cur ->
+                            cur.map { m ->
+                                if (m.id == pending.localId) m.copy(kind = "failed_local", sourceLabel = "离线未发送 · 点重试") else m
+                            }
                         }
                         clearHubStreamingUiState()
                     } else if (isNetworkCurrentlyAvailable()) {

@@ -269,6 +269,12 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val hubTurnStartMs by vm.hubTurnStartMs.collectAsState()
     val isHubSending by vm.isHubSending.collectAsState()
     val hubConnectionState by vm.hubConnectionState.collectAsState()
+    val hubConnectionError by vm.hubConnectionError.collectAsState()
+    val hubProactiveMessages by vm.hubProactiveMessages.collectAsState()
+    val isHubLoadingProactive by vm.isHubLoadingProactive.collectAsState()
+    val hubHasMoreHistory by vm.hubHasMoreHistory.collectAsState()
+    val isHubLoadingOlder by vm.isHubLoadingOlder.collectAsState()
+    val hubScrollTargetId by vm.hubScrollTargetId.collectAsState()
     val hubQueuedItems by vm.hubQueuedItems.collectAsState()
     val isHubLoading by vm.isHubLoading.collectAsState()
     val hubHealth by vm.hubHealth.collectAsState()
@@ -290,6 +296,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     var showAiSettingsScreen by remember { mutableStateOf(false) }
     var showLittleMemoryScreen by remember { mutableStateOf(false) }
     var showBigHubScreen by remember { mutableStateOf(false) }
+    var bigHubInitialTab by remember { mutableStateOf("proactive") }
     var showPersonalMemoScreen by remember { mutableStateOf(false) }
 
     LaunchedEffect(openAiRequested) {
@@ -416,13 +423,30 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
             BigJingjingHubScreen(
                 health = hubHealth,
                 memorySnapshot = hubMemorySnapshot,
+                proactiveMessages = hubProactiveMessages,
+                unreadProactiveCount = hubUnreadCount,
+                isLoadingProactive = isHubLoadingProactive,
+                realtimeBgEnabled = hubRealtimeBgEnabled,
+                initialTab = bigHubInitialTab,
                 isLoading = isHubLoading,
                 isReflecting = isHubReflecting,
                 isRunningSelfTask = isHubRunningSelfTask,
                 onRefresh = {
                     vm.refreshBigJingjing(silent = false)
                     vm.loadBigJingjingMemory()
+                    vm.loadBigJingjingProactive()
                 },
+                onLoadProactive = { vm.loadBigJingjingProactive() },
+                onMarkProactiveRead = vm::markProactiveMessageRead,
+                onMarkAllProactiveRead = vm::markAllProactiveRead,
+                onJumpToProactiveInChat = { msgId ->
+                    showBigHubScreen = false
+                    showAiScreen = true
+                    vm.switchChatPersona("big", showToast = false)
+                    vm.jumpToHubMessage(msgId)
+                },
+                onToggleRealtimeBg = vm::setHubRealtimeBgEnabled,
+                onCancelReminder = vm::cancelBigJingjingReminder,
                 onTriggerReflect = vm::triggerBigJingjingReflection,
                 onRunSelfTask = vm::runBigJingjingSelfTask,
                 onSendTestPush = vm::sendBigJingjingTestPush,
@@ -469,6 +493,11 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         isSending = isHubSending,
                         isLoading = isHubLoading,
                         connectionState = hubConnectionState,
+                        connectionError = hubConnectionError,
+                        unreadProactiveCount = hubUnreadCount,
+                        hasMoreHistory = hubHasMoreHistory,
+                        isLoadingOlder = isHubLoadingOlder,
+                        scrollTargetId = hubScrollTargetId,
                         queuedItems = hubQueuedItems,
                         isRecordingVoice = isRecordingVoice,
                         isTranscribingVoice = isTranscribingVoice,
@@ -485,7 +514,18 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         onInterruptQueued = vm::interruptWithQueuedBigJingjingMessage,
                         onRetryFailed = vm::retryFailedBigJingjingMessage,
                         onDismissFailed = vm::dismissFailedBigJingjingMessage,
-                        onReconnectNow = { vm.refreshBigJingjing(silent = false) },
+                        onRetryError = vm::retryBigJingjingError,
+                        onDismissError = vm::dismissBigJingjingError,
+                        onReconnectNow = vm::reconnectBigJingjingNow,
+                        onLoadOlder = vm::loadOlderBigJingjingMessages,
+                        onClearScrollTarget = vm::clearHubScrollTarget,
+                        onOpenProactiveInbox = {
+                            bigHubInitialTab = "proactive"
+                            vm.loadBigJingjingProactive()
+                            vm.loadBigJingjingMemory()
+                            showBigHubScreen = true
+                        },
+                        onMarkProactiveRead = vm::markProactiveMessageRead,
                         onNewTopic = vm::startNewBigJingjingTopic,
                         onSendTestPush = vm::sendBigJingjingTestPush,
                         onOpenUrl = { url ->
@@ -494,7 +534,9 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                             }
                         },
                         onOpenHubPage = {
+                            bigHubInitialTab = if (hubUnreadCount > 0) "proactive" else "memory"
                             vm.loadBigJingjingMemory()
+                            vm.loadBigJingjingProactive()
                             showBigHubScreen = true
                         },
                         onSwitchToLittle = { vm.switchChatPersona("little") },
@@ -545,6 +587,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                         onToggleSpeak = vm::toggleSpeakMessage,
                         onSend = vm::sendAiMessage,
                         onStopGeneration = vm::stopAiGeneration,
+                        onRetryError = vm::retryAiMessage,
                         onUpdateDraft = vm::updateAiDraft,
                         onDismissDraft = vm::dismissAiDraft,
                         onCommitDraft = vm::commitAiDraft,

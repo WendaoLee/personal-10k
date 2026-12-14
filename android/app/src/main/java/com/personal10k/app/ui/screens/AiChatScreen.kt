@@ -79,6 +79,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MapsUgc
 import androidx.compose.material.icons.rounded.MicNone
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
@@ -240,6 +241,7 @@ fun AiChatScreen(
     onToggleSpeak: (msgId: String, text: String) -> Unit,
     onSend: (String) -> Unit,
     onStopGeneration: () -> Unit,
+    onRetryError: (String) -> Unit = {},
     onUpdateDraft: (msgId: String, updated: AiDraftEntry) -> Unit,
     onDismissDraft: (msgId: String, draftId: String) -> Unit,
     onCommitDraft: (msgId: String, draft: AiDraftEntry) -> Unit,
@@ -664,8 +666,10 @@ fun AiChatScreen(
                                     softFill = softFill,
                                     isSpeaking = speakingMessageId == item.msg.id,
                                     isLoadingTts = loadingTtsMessageId == item.msg.id,
+                                    isSending = isSending,
                                     isHighlighted = highlightedMessageId == item.msg.id,
                                     onToggleSpeak = { onToggleSpeak(item.msg.id, item.msg.text) },
+                                    onRetry = { onRetryError(item.msg.id) },
                                     onOpenUrl = { url ->
                                         runCatching {
                                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -1427,8 +1431,10 @@ private fun AssistantBodySection(
     softFill: Color,
     isSpeaking: Boolean,
     isLoadingTts: Boolean,
+    isSending: Boolean = false,
     isHighlighted: Boolean = false,
     onToggleSpeak: () -> Unit,
+    onRetry: () -> Unit = {},
     onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -1540,17 +1546,43 @@ private fun AssistantBodySection(
 
         if (msg.text.isNotBlank()) {
             if (msg.isError) {
-                Text(
-                    text = msg.text,
-                    fontSize = 14.5.sp,
-                    lineHeight = 21.sp,
-                    color = palette.negative,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.negative.copy(alpha = 0.08f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = msg.text,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = palette.negative
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.negative.copy(alpha = if (isSending) 0.08f else 0.14f))
+                            .clickable(enabled = !isSending) { onRetry() }
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "重试",
+                            tint = palette.negative.copy(alpha = if (isSending) 0.5f else 1f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "重试",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.negative.copy(alpha = if (isSending) 0.5f else 1f)
+                        )
+                    }
+                }
             } else {
                 MarkdownText(
                     markdown = msg.text,

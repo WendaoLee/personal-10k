@@ -1,8 +1,13 @@
 package com.personal10k.app.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -34,6 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import com.personal10k.app.R
 import com.personal10k.app.data.ai.HubHealthDto
 import com.personal10k.app.data.ai.HubMemorySnapshotDto
+import com.personal10k.app.data.ai.HubMessageDto
+import com.personal10k.app.data.ai.HubNotificationHelper
 import com.personal10k.app.data.ai.HubWikiBriefDto
 import com.personal10k.app.ui.components.BigJingjingPetAvatar
 import com.personal10k.app.ui.components.JingjingState
@@ -93,10 +103,21 @@ private fun friendlyHubSectionLabel(rawKey: String): String {
 fun BigJingjingHubScreen(
     health: HubHealthDto?,
     memorySnapshot: HubMemorySnapshotDto?,
+    proactiveMessages: List<HubMessageDto> = emptyList(),
+    unreadProactiveCount: Int = 0,
+    isLoadingProactive: Boolean = false,
+    realtimeBgEnabled: Boolean = false,
+    initialTab: String = "proactive",
     isLoading: Boolean,
     isReflecting: Boolean,
     isRunningSelfTask: Boolean = false,
     onRefresh: () -> Unit,
+    onLoadProactive: () -> Unit = {},
+    onMarkProactiveRead: (Long) -> Unit = {},
+    onMarkAllProactiveRead: () -> Unit = {},
+    onJumpToProactiveInChat: (Long) -> Unit = {},
+    onToggleRealtimeBg: (Boolean) -> Unit = {},
+    onCancelReminder: (String) -> Unit = {},
     onTriggerReflect: () -> Unit,
     onRunSelfTask: (String) -> Unit = {},
     onSendTestPush: () -> Unit,
@@ -104,11 +125,24 @@ fun BigJingjingHubScreen(
     onBack: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
-    var selectedTab by remember { mutableStateOf("memory") }
+    val context = LocalContext.current
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var proactiveFilter by remember { mutableStateOf("all") }
+    var expandedProactiveIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var readingWiki by remember { mutableStateOf<HubWikiBriefDto?>(null) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            HubNotificationHelper.ensureChannels(context)
+            onToggleRealtimeBg(true)
+        }
+    }
 
     LaunchedEffect(Unit) {
         onRefresh()
+        onLoadProactive()
     }
 
     if (readingWiki != null) {
@@ -270,20 +304,246 @@ fun BigJingjingHubScreen(
                 )
             }
 
-            // Segmented Tabs for Memory / Wiki / Activity
-            val wikiCount = memorySnapshot?.wikiPages?.size ?: 0
-            val ctxCount = memorySnapshot?.recentContexts?.size ?: 0
+            // Segmented Tabs for Proactive / Memory / Wiki / Activity
+            val proactiveTabLabel = if (unreadProactiveCount > 0) "推送 ($unreadProactiveCount)" else "推送"
             AppleSegmentedBar(
                 items = listOf(
+                    "proactive" to proactiveTabLabel,
                     "memory" to "记忆",
-                    "wiki" to "Wiki ($wikiCount)",
-                    "activity" to "动态 ($ctxCount)"
+                    "wiki" to "Wiki",
+                    "activity" to "动态"
                 ),
                 selectedKey = selectedTab,
-                onSelect = { selectedTab = it }
+                onSelect = { tab ->
+                    selectedTab = tab
+                    if (tab == "proactive") onLoadProactive()
+                }
             )
 
             when (selectedTab) {
+                "proactive" -> {
+                    val hasNotifPerm = HubNotificationHelper.hasNotificationPermission(context)
+                    AppleCard(cornerRadius = 18.dp, padding = 0.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                !hasNotifPerm -> palette.negative
+                                                realtimeBgEnabled -> palette.positive
+                                                else -> palette.ink3
+                                            }
+                                        )
+                                )
+                                Text(
+                                    text = if (hasNotifPerm) "后台实时通道" else "通知权限未开启",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.ink
+                                )
+                            }
+                            Switch(
+                                checked = realtimeBgEnabled && hasNotifPerm,
+                                onCheckedChange = { enable ->
+                                    if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
+                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        onToggleRealtimeBg(enable)
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    val filtered = remember(proactiveMessages, proactiveFilter) {
+                        if (proactiveFilter == "unread") proactiveMessages.filter { it.readAt == null }
+                        else proactiveMessages
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("all" to "全部 (${proactiveMessages.size})", "unread" to "未读 ($unreadProactiveCount)").forEach { (key, label) ->
+                                val active = proactiveFilter == key
+                                Text(
+                                    text = label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) palette.accent else palette.ink3,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (active) palette.accent.copy(alpha = 0.12f) else Color.Transparent)
+                                        .clickable { proactiveFilter = key }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (unreadProactiveCount > 0) {
+                            Text(
+                                text = "全部已读",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.teal,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onMarkAllProactiveRead() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (isLoadingProactive && filtered.isEmpty()) {
+                        AppleCard(cornerRadius = 18.dp, padding = 20.dp) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                Text("正在同步推送记录…", style = MaterialTheme.typography.bodySmall, color = palette.ink3)
+                            }
+                        }
+                    } else if (filtered.isEmpty()) {
+                        AppleCard(cornerRadius = 18.dp, padding = 16.dp) {
+                            Text(
+                                text = if (proactiveFilter == "unread") "暂无未读推送" else "暂无主动推送记录",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.ink3
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            filtered.forEach { item ->
+                                val isUnread = item.readAt == null
+                                val expanded = item.id in expandedProactiveIds
+                                val timeStr = remember(item.createdAt) {
+                                    if (item.createdAt <= 0L) ""
+                                    else Instant.ofEpochMilli(item.createdAt)
+                                        .atZone(ZoneId.systemDefault())
+                                        .format(hubHubTimeFmt)
+                                }
+                                AppleCard(
+                                    cornerRadius = 18.dp,
+                                    padding = 0.dp
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (isUnread) Modifier.border(
+                                                    0.8.dp,
+                                                    palette.teal.copy(alpha = 0.45f),
+                                                    RoundedCornerShape(18.dp)
+                                                ) else Modifier
+                                            )
+                                            .clickable {
+                                                expandedProactiveIds = if (expanded) {
+                                                    expandedProactiveIds - item.id
+                                                } else {
+                                                    expandedProactiveIds + item.id
+                                                }
+                                                if (isUnread) onMarkProactiveRead(item.id)
+                                            }
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                            ) {
+                                                if (isUnread) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(palette.teal)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = item.title.ifBlank { item.sourceLabel.ifBlank { "主动推送" } },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (timeStr.isNotEmpty()) {
+                                                Text(timeStr, style = MaterialTheme.typography.labelSmall, color = palette.ink3)
+                                            }
+                                        }
+                                        if (expanded) {
+                                            MarkdownText(markdown = item.text, textColor = palette.ink)
+                                        } else {
+                                            Text(
+                                                text = item.text.replace(Regex("[*#`>]"), "").replace("\n", " "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.ink2,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (isUnread) {
+                                                Text(
+                                                    text = "标已读",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = palette.ink3,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable { onMarkProactiveRead(item.id) }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                            }
+                                            Text(
+                                                text = "在对话中定位",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.accent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(palette.accent.copy(alpha = 0.11f))
+                                                    .clickable { onJumpToProactiveInChat(item.id) }
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 "memory" -> {
                     val sections = memorySnapshot?.sections.orEmpty()
                     if (sections.isEmpty()) {
@@ -539,14 +799,28 @@ fun BigJingjingHubScreen(
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(r.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.ink)
-                                            Text(
-                                                text = listOf(timeStr, r.repeatRule).filter { it.isNotBlank() }.joinToString(" · "),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.accent
-                                            )
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(r.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                                                Text(
+                                                    text = listOf(timeStr, r.repeatRule).filter { it.isNotBlank() }.joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.accent
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onCancelReminder(r.id) },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "取消提醒",
+                                                    tint = palette.ink3,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                         if (r.message.isNotBlank()) {
                                             Text(r.message, style = MaterialTheme.typography.bodySmall, color = palette.ink2)

@@ -26,6 +26,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.personal10k.app.MainActivity
 import com.personal10k.app.R
+import com.personal10k.app.data.local.AppDatabase
+import com.personal10k.app.data.local.HubMessageCacheEntity
 import com.personal10k.app.data.security.CredentialStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,9 +91,10 @@ object HubNotificationHelper {
         }
         val lastNotified = creds.getHubLastNotifiedId()
         if (!force && msg.id <= lastNotified) return
+        // Do NOT advance lastNotified if notification permission is missing, so unread alerts are not silently dropped
+        if (!hasNotificationPermission(context)) return
         if (msg.id > lastNotified) creds.setHubLastNotifiedId(msg.id)
 
-        if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -186,6 +189,30 @@ object HubNotificationHelper {
             context.applicationContext.stopService(intent)
         }
     }
+
+    suspend fun cacheMessagesLocally(context: Context, client: BigJingjingClient, msgs: List<HubMessageDto>) {
+        val realMsgs = msgs.filter { it.id > 0L }
+        if (realMsgs.isEmpty()) return
+        runCatching {
+            val dao = AppDatabase.getInstance(context.applicationContext).hubCacheDao()
+            dao.upsertMessages(realMsgs.map { msg ->
+                HubMessageCacheEntity(
+                    id = msg.id,
+                    role = msg.role,
+                    kind = msg.kind,
+                    sourceLabel = msg.sourceLabel,
+                    title = msg.title,
+                    text = msg.text,
+                    toolsUsedJson = client.encodeToolsList(msg.toolsUsed),
+                    stepsJson = client.encodeStepsList(msg.steps),
+                    visualsJson = client.encodeVisualsList(msg.visuals),
+                    agyConversationId = msg.agyConversationId,
+                    createdAt = msg.createdAt,
+                    readAt = msg.readAt
+                )
+            })
+        }
+    }
 }
 
 class HubSyncWorker(
@@ -199,12 +226,18 @@ class HubSyncWorker(
         val client = BigJingjingClient()
         return runCatching {
             val sinceId = creds.getHubLastNotifiedId()
-            val (latestId, msgs) = client.fetchMessages(
+            val page = client.fetchMessages(
                 serverUrl = paired.serverUrl,
                 deviceToken = paired.deviceToken,
                 sinceId = sinceId,
-                limit = 20
+                limit = 60
             )
+            val latestId = page.latestId
+            val msgs = page.messages
+            // Persist fetched messages into local Room cache so opening the app never loses background messages
+            if (msgs.isNotEmpty()) {
+                HubNotificationHelper.cacheMessagesLocally(applicationContext, client, msgs)
+            }
             if (sinceId == 0L && latestId > 0L) {
                 // First run bootstrap: mark existing history seen so we don't spam old items
                 creds.setHubLastNotifiedId(latestId)
@@ -268,6 +301,9 @@ class HubKeepAliveService : Service() {
                             peerTag = "",
                             onConnected = { backoffMs = 2_000L },
                             onMessage = { msg ->
+                                serviceScope.launch {
+                                    HubNotificationHelper.cacheMessagesLocally(applicationContext, client, listOf(msg))
+                                }
                                 if (msg.kind == "proactive" || msg.kind == "context_ingest") {
                                     HubNotificationHelper.notifyMessageIfNew(applicationContext, msg, creds)
                                 } else if (msg.id > creds.getHubLastNotifiedId()) {
