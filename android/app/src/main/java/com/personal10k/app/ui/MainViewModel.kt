@@ -119,6 +119,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var hubChatJob: Job? = null
     private var hubChatCall: Call? = null
     @Volatile private var hubChatStreamDetached = false
+    @Volatile private var hubDirectStreamConfirmedSaved = false
+    @Volatile private var hubDirectStreamStartedAtMs = 0L
     @Volatile private var activeCloudRunId: String = ""
     private val completedCloudRunIds = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -2129,7 +2131,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         refreshBigJingjing(silent = true)
-        if (_hubConnectionState.value != HubConnectionState.ONLINE || hubSseJob?.isActive != true) {
+        if (_isHubSending.value || _hubConnectionState.value != HubConnectionState.ONLINE || hubSseJob?.isActive != true) {
             _hubConnectionState.value = HubConnectionState.RECONNECTING
             nudgeHubReconnect()
         }
@@ -2651,8 +2653,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             clearResolvedOptimisticBubbles(run.userMsgId)
         } else {
-            val directStreamActive = hubChatJob?.isActive == true && !hubChatStreamDetached
             val nowMs = System.currentTimeMillis()
+            // Only preserve local streaming UI when a brand-new upload is STILL in flight before server saw it.
+            // Once server confirmed user_saved (or >12s passed), server activeRun=null is authoritative:
+            // any still-open hubChatCall is a half-open zombie socket from screen-off/Doze and MUST be aborted!
+            val isUploadingInitialRequest =
+                hubChatJob?.isActive == true &&
+                    !hubChatStreamDetached &&
+                    !hubDirectStreamConfirmedSaved &&
+                    hubDirectStreamStartedAtMs > 0L &&
+                    (nowMs - hubDirectStreamStartedAtMs) < 12_000L
+
             val unconfirmed = pendingHubSends.values.filter { !it.userSavedOnServer }
             for (p in unconfirmed) {
                 val ageMs = nowMs - (-p.localId)
@@ -2664,7 +2675,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (alreadyOnServer) {
                     pendingHubSends.remove(p.localId)
                     _hubMessages.update { cur -> cur.filterNot { it.id == p.localId } }
-                } else if (!directStreamActive && ageMs > 5_000L) {
+                } else if (!isUploadingInitialRequest && ageMs > 5_000L) {
                     _hubMessages.update { cur ->
                         cur.map { m ->
                             if (m.id == p.localId) m.copy(kind = "failed_local", sourceLabel = "发送失败 · 点重试") else m
@@ -2672,7 +2683,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            if (!directStreamActive) {
+            if (!isUploadingInitialRequest) {
+                if (activeCloudRunId.isNotBlank()) markCloudRunCompleted(activeCloudRunId)
+                if (hubChatJob?.isActive == true) {
+                    runCatching { hubChatCall?.cancel() }
+                    hubChatJob?.cancel()
+                }
                 clearHubStreamingUiState()
             }
         }
@@ -2794,6 +2810,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun clearHubStreamingUiState() {
         activeCloudRunId = ""
         hubChatStreamDetached = false
+        hubDirectStreamConfirmedSaved = false
+        hubDirectStreamStartedAtMs = 0L
         _hubStreamingText.value = ""
         _hubStatusNote.value = null
         _hubLiveSteps.value = emptyList()
@@ -2829,6 +2847,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 for (m in cur) map[m.id] = m
                 for (m in incomingProactive) map[m.id] = m
                 map.values.sortedByDescending { it.id }
+            }
+        }
+        // Self-healing guard: if a completed assistant chat reply for the active turn already arrived
+        // (e.g. while screen was off and /api/chat socket froze), immediately dismiss the zombie streaming card!
+        if (_isHubSending.value) {
+            val turnStart = _hubTurnStartMs.value
+            val streamSnippet = _hubStreamingText.value.trim().take(28)
+            val turnReplyArrived = msgs.any { m ->
+                m.id > 0L && m.role == "assistant" && m.kind == "chat" && (
+                    (turnStart > 0L && m.createdAt >= turnStart - 3_000L) ||
+                        (streamSnippet.length >= 12 && m.text.trim().startsWith(streamSnippet))
+                    )
+            }
+            if (turnReplyArrived) {
+                if (activeCloudRunId.isNotBlank()) markCloudRunCompleted(activeCloudRunId)
+                if (hubChatJob?.isActive == true) {
+                    runCatching { hubChatCall?.cancel() }
+                    hubChatJob?.cancel()
+                }
+                clearHubStreamingUiState()
             }
         }
         if (persist) {
@@ -3281,10 +3319,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _isHubSending.value = true
         hubChatStreamDetached = false
+        hubDirectStreamConfirmedSaved = false
+        hubDirectStreamStartedAtMs = System.currentTimeMillis()
         activeCloudRunId = ""
         _hubStreamingText.value = ""
         _hubLiveSteps.value = emptyList()
-        _hubTurnStartMs.value = System.currentTimeMillis()
+        _hubTurnStartMs.value = hubDirectStreamStartedAtMs
         _hubStatusNote.value = if (pending.images.isNotEmpty()) "正在看图…" else "正在思考…"
 
         hubChatJob?.cancel()
@@ -3301,6 +3341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     documents = pending.docs,
                     onCallCreated = { hubChatCall = it },
                     onRunStarted = { rid ->
+                        hubDirectStreamConfirmedSaved = true
                         if (rid.isNotBlank() && !completedCloudRunIds.contains(rid)) {
                             localStreamRunId = rid
                             activeCloudRunId = rid
@@ -3308,6 +3349,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     onUserSaved = { userMsg ->
                         confirmedSaved = true
+                        hubDirectStreamConfirmedSaved = true
                         if (userMsg.attachments.isNotEmpty() && pending.images.isNotEmpty()) {
                             kotlinx.coroutines.runBlocking {
                                 ChatImageStore.bindUploadedHubImages(
