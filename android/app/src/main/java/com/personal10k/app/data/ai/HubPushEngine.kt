@@ -206,6 +206,7 @@ object HubNotificationHelper {
                     toolsUsedJson = client.encodeToolsList(msg.toolsUsed),
                     stepsJson = client.encodeStepsList(msg.steps),
                     visualsJson = client.encodeVisualsList(msg.visuals),
+                    attachmentsJson = client.encodeAttachmentsList(msg.attachments),
                     agyConversationId = msg.agyConversationId,
                     createdAt = msg.createdAt,
                     readAt = msg.readAt

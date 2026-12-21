@@ -526,6 +526,7 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                             showBigHubScreen = true
                         },
                         onMarkProactiveRead = vm::markProactiveMessageRead,
+                        onResolveAttachment = vm::resolveHubAttachmentPath,
                         onNewTopic = vm::startNewBigJingjingTopic,
                         onSendTestPush = vm::sendBigJingjingTestPush,
                         onOpenUrl = { url ->

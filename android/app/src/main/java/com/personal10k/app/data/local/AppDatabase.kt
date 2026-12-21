@@ -108,6 +108,7 @@ data class AiMessageEntity(
     val modelUsed: String? = null,
     val docNamesJson: String = "[]",
     val imageCount: Int = 0,
+    val imagePathsJson: String = "[]",
     val draftsJson: String = "[]",
     val citationsJson: String = "[]",
     val isError: Boolean = false,
@@ -227,6 +228,7 @@ data class HubMessageCacheEntity(
     val toolsUsedJson: String = "[]",
     val stepsJson: String = "[]",
     val visualsJson: String = "[]",
+    val attachmentsJson: String = "[]",
     val agyConversationId: String = "",
     val createdAt: Long = 0L,
     val readAt: Long? = null
@@ -525,7 +527,7 @@ interface AiMemoryDao {
         HubMessageCacheEntity::class,
         HubKvCacheEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -753,6 +755,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `ai_messages` ADD COLUMN `imagePathsJson` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `hub_messages_cache` ADD COLUMN `attachmentsJson` TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -760,7 +769,15 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "personal10k.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
+                    )
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

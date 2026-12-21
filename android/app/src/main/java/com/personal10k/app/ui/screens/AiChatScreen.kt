@@ -3,6 +3,7 @@ package com.personal10k.app.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -160,8 +161,10 @@ import com.personal10k.app.data.local.AiWikiPageEntity
 import com.personal10k.app.data.local.UserMemorySnapshotEntity
 import com.personal10k.app.data.security.AiConfig
 import com.personal10k.app.ui.AiScrollTarget
+import com.personal10k.app.ui.components.ChatImageLightboxDialog
 import com.personal10k.app.ui.components.JingjingPetAvatar
 import com.personal10k.app.ui.components.JingjingState
+import com.personal10k.app.ui.components.LocalChatImageStrip
 import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.AccountBadge
 import com.personal10k.app.ui.theme.AppleCard
@@ -287,6 +290,17 @@ fun AiChatScreen(
     var isCelebrating by remember { mutableStateOf(false) }
     var editingDraftPair by remember { mutableStateOf<Pair<String, AiDraftEntry>?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var lightboxPath by remember { mutableStateOf<String?>(null) }
+    var lightboxBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    ChatImageLightboxDialog(
+        filePath = lightboxPath,
+        fallbackBitmap = lightboxBitmap,
+        onDismiss = {
+            lightboxPath = null
+            lightboxBitmap = null
+        }
+    )
 
     LaunchedEffect(celebrateNonce) {
         if (celebrateNonce > 0) {
@@ -462,9 +476,10 @@ fun AiChatScreen(
         }
     }
 
-    // Jump to bottom whenever a new message turn is added in current session
+    // Jump to bottom ONLY when user is near bottom or just sent a new turn (never yank while reading history!)
+    val lastMsgRole = messages.lastOrNull()?.role
     LaunchedEffect(messages.size, activeSessionId) {
-        if (totalListItems > 0 && didInitialScroll) {
+        if (totalListItems > 0 && didInitialScroll && scrollTarget == null && (isNearBottom || isSending || lastMsgRole == "user")) {
             listState.scrollToItem(totalListItems - 1, 100_000)
         }
     }
@@ -655,7 +670,15 @@ fun AiChatScreen(
                                     msg = item.msg,
                                     bubbleBg = userBubbleBg,
                                     bubbleInk = userBubbleInk,
-                                    isHighlighted = highlightedMessageId == item.msg.id
+                                    isHighlighted = highlightedMessageId == item.msg.id,
+                                    onOpenImagePath = { path ->
+                                        lightboxBitmap = null
+                                        lightboxPath = path
+                                    },
+                                    onOpenImageBitmap = { bmp ->
+                                        lightboxPath = null
+                                        lightboxBitmap = bmp
+                                    }
                                 )
                             }
                             is ChatTimelineItem.AssistantMsg -> {
@@ -1358,7 +1381,9 @@ private fun UserMessageRow(
     msg: AiChatMessage,
     bubbleBg: Color,
     bubbleInk: Color,
-    isHighlighted: Boolean = false
+    isHighlighted: Boolean = false,
+    onOpenImagePath: (String) -> Unit = {},
+    onOpenImageBitmap: (Bitmap) -> Unit = {}
 ) {
     val palette = LocalP10kPalette.current
     val highlightBg by animateColorAsState(
@@ -1375,22 +1400,14 @@ private fun UserMessageRow(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (msg.imagePreviews.isNotEmpty()) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
-            ) {
-                msg.imagePreviews.forEach { img ->
-                    Image(
-                        bitmap = img.preview.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(92.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                }
-            }
+        if (msg.imagePaths.isNotEmpty() || msg.imagePreviews.isNotEmpty() || msg.imageCount > 0) {
+            LocalChatImageStrip(
+                imagePaths = msg.imagePaths,
+                fallbackPreviews = msg.imagePreviews,
+                legacyCount = msg.imageCount,
+                onOpenPath = onOpenImagePath,
+                onOpenBitmap = onOpenImageBitmap
+            )
         }
         if (msg.documentNames.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1591,19 +1608,25 @@ private fun AssistantBodySection(
                     onOpenUrl = onOpenUrl
                 )
             }
-        } else if (msg.isStreaming && msg.reasoning.isNullOrBlank()) {
-            // Single clean pulsing dots + status row (never duplicated in header or body!)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
-            ) {
-                TypingDotsIndicator(color = palette.accent)
-                Text(
-                    text = (msg.statusNote ?: "思考中").removeSuffix("..."),
-                    fontSize = 13.5.sp,
-                    color = palette.ink2
-                )
+        }
+
+        // Always surface active tool/thinking status during streaming (including multi-round tool calls)
+        if (msg.isStreaming && (!msg.statusNote.isNullOrBlank() || (msg.text.isBlank() && msg.reasoning.isNullOrBlank()))) {
+            val noteText = (msg.statusNote ?: "思考中").removeSuffix("...").removeSuffix("…")
+            if (noteText.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                ) {
+                    TypingDotsIndicator(color = palette.accent)
+                    Text(
+                        text = noteText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.ink2
+                    )
+                }
             }
         }
 

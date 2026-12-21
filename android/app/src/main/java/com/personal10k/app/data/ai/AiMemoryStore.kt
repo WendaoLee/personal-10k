@@ -312,7 +312,8 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                 reasoning = m.reasoning,
                 modelUsed = m.modelUsed,
                 docNamesJson = stringsToJson(m.documentNames),
-                imageCount = m.imagePreviews.size,
+                imageCount = maxOf(m.imageCount, m.imagePaths.size, m.imagePreviews.size),
+                imagePathsJson = stringsToJson(m.imagePaths),
                 draftsJson = draftsToJson(m.drafts),
                 citationsJson = citationsToJson(m.citations),
                 isError = m.isError,
@@ -345,6 +346,8 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                 text = e.text,
                 reasoning = e.reasoning,
                 modelUsed = e.modelUsed,
+                imagePaths = stringsFromJson(e.imagePathsJson),
+                imageCount = e.imageCount,
                 documentNames = stringsFromJson(e.docNamesJson),
                 drafts = draftsFromJson(e.draftsJson),
                 citations = citationsFromJson(e.citationsJson),
@@ -1233,6 +1236,7 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                 dirty = false
             )
 
+            val existingPathsByMsgId = dao.getMessages(sid).associate { it.id to it.imagePathsJson }
             val msgsArr = sObj.optJSONArray("messages") ?: JSONArray()
             val msgEntities = mutableListOf<AiMessageEntity>()
             if (deletedAt == null) {
@@ -1251,6 +1255,7 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                             modelUsed = if (mObj.isNull("modelUsed")) null else mObj.optString("modelUsed"),
                             docNamesJson = mObj.optString("docNamesJson", "[]"),
                             imageCount = mObj.optInt("imageCount", 0),
+                            imagePathsJson = existingPathsByMsgId[mid] ?: "[]",
                             draftsJson = mObj.optString("draftsJson", "[]"),
                             citationsJson = mObj.optString("citationsJson", "[]"),
                             isError = mObj.optBoolean("isError", false),

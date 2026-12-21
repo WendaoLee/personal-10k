@@ -81,6 +81,8 @@ data class AiChatMessage(
     val statusNote: String? = null,
     val modelUsed: String? = null,
     val imagePreviews: List<EncodedImage> = emptyList(),
+    val imagePaths: List<String> = emptyList(),
+    val imageCount: Int = 0,
     val documentNames: List<String> = emptyList(),
     val drafts: List<AiDraftEntry> = emptyList(),
     val citations: List<AiCitation> = emptyList(),

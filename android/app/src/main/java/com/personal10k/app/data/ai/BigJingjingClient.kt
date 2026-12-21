@@ -51,6 +51,16 @@ data class HubVisualCardDto(
 )
 
 @Serializable
+data class HubAttachmentDto(
+    val fileName: String = "",
+    val name: String = "",
+    val mimeType: String = "image/jpeg",
+    val bytes: Long = 0L,
+    val kind: String = "image",
+    val localPath: String = ""
+)
+
+@Serializable
 data class HubMessageDto(
     val id: Long = 0L,
     val role: String = "assistant",
@@ -61,6 +71,7 @@ data class HubMessageDto(
     val toolsUsed: List<String> = emptyList(),
     val steps: List<HubStepDto> = emptyList(),
     val visuals: List<HubVisualCardDto> = emptyList(),
+    val attachments: List<HubAttachmentDto> = emptyList(),
     val agyConversationId: String = "",
     val createdAt: Long = 0L,
     val readAt: Long? = null
@@ -610,6 +621,26 @@ class BigJingjingClient {
     fun decodeStepsList(raw: String): List<HubStepDto> = runCatching { json.decodeFromString<List<HubStepDto>>(raw) }.getOrDefault(emptyList())
     fun encodeVisualsList(visuals: List<HubVisualCardDto>): String = runCatching { json.encodeToString(visuals) }.getOrDefault("[]")
     fun decodeVisualsList(raw: String): List<HubVisualCardDto> = runCatching { json.decodeFromString<List<HubVisualCardDto>>(raw) }.getOrDefault(emptyList())
+    fun encodeAttachmentsList(items: List<HubAttachmentDto>): String = runCatching { json.encodeToString(items) }.getOrDefault("[]")
+    fun decodeAttachmentsList(raw: String): List<HubAttachmentDto> = runCatching { json.decodeFromString<List<HubAttachmentDto>>(raw) }.getOrDefault(emptyList())
+
+    suspend fun downloadAttachmentBytes(
+        serverUrl: String,
+        deviceToken: String,
+        fileName: String
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val safe = fileName.substringAfterLast('/').substringAfterLast('\\')
+        if (safe.isBlank()) return@withContext null
+        val req = Request.Builder()
+            .url("${hubBase(serverUrl)}/api/attachments/$safe")
+            .header("Authorization", "Bearer $deviceToken")
+            .get()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            resp.body?.bytes()
+        }
+    }
 
     suspend fun startNewTopic(serverUrl: String, deviceToken: String) = withContext(Dispatchers.IO) {
         val req = Request.Builder()
@@ -890,13 +921,14 @@ class BigJingjingClient {
         images: List<EncodedImage> = emptyList(),
         documents: List<AttachedDocument> = emptyList(),
         onCallCreated: (Call) -> Unit = {},
+        onRunStarted: (String) -> Unit = {},
         onUserSaved: (HubMessageDto) -> Unit,
-        onDelta: (String) -> Unit,
-        onTool: (String) -> Unit,
-        onStep: (HubStepDto) -> Unit = {},
+        onDelta: (String, String) -> Unit,
+        onTool: (String, String) -> Unit,
+        onStep: (String, HubStepDto) -> Unit = { _, _ -> },
         onQueued: (List<HubQueuedItemDto>) -> Unit = {},
         onActiveRunConflict: (HubActiveRunDto) -> Unit = {},
-        onDone: (HubMessageDto?, String?) -> Unit,
+        onDone: (String, HubMessageDto?, String?) -> Unit,
         onDisconnected: (String) -> Unit = {},
         onError: (String) -> Unit
     ): Call {
@@ -954,35 +986,41 @@ class BigJingjingClient {
                     return call
                 }
                 var finished = false
+                var streamRunId = ""
                 readSseStream(stream) { eventName, data ->
                     val el = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@readSseStream
+                    val evRunId = el["runId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (evRunId.isNotBlank() && streamRunId != evRunId) {
+                        streamRunId = evRunId
+                        onRunStarted(evRunId)
+                    }
                     when (eventName) {
                         "user_saved" -> {
                             el["message"]?.jsonObject?.let { onUserSaved(parseMessageDto(it)) }
                         }
                         "delta" -> {
                             val acc = el["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (acc.isNotEmpty()) onDelta(acc)
+                            if (acc.isNotEmpty()) onDelta(streamRunId, acc)
                         }
                         "step" -> {
                             val step = parseStepDto(el)
-                            if (step.label.isNotBlank()) onStep(step)
+                            if (step.label.isNotBlank()) onStep(streamRunId, step)
                         }
                         "status" -> {
                             val note = el["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (note.isNotEmpty()) onTool(note)
+                            if (note.isNotEmpty()) onTool(streamRunId, note)
                         }
                         "tool" -> {
                             val note = el["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
                             val toolName = el["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                             val label = note.ifBlank { if (toolName.isNotEmpty()) "正在处理 $toolName…" else "" }
-                            if (label.isNotEmpty()) onTool(label)
+                            if (label.isNotEmpty()) onTool(streamRunId, label)
                         }
                         "done" -> {
                             finished = true
                             val msg = el["message"]?.jsonObject?.let { parseMessageDto(it) }
                             val err = el["error"]?.jsonPrimitive?.contentOrNull
-                            onDone(msg, err)
+                            onDone(streamRunId, msg, err)
                         }
                         "error" -> {
                             finished = true
@@ -1213,6 +1251,20 @@ class BigJingjingClient {
         val visuals = obj["visuals"]?.jsonArray?.mapNotNull { el ->
             runCatching { parseVisualCardDto(el.jsonObject) }.getOrNull()
         }?.filter { it.title.isNotBlank() || it.items.isNotEmpty() }.orEmpty()
+        val attachments = obj["attachments"]?.jsonArray?.mapNotNull { el ->
+            runCatching {
+                val ao = el.jsonObject
+                val fn = ao["fileName"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (fn.isBlank()) return@runCatching null
+                HubAttachmentDto(
+                    fileName = fn,
+                    name = ao["name"]?.jsonPrimitive?.contentOrNull ?: fn,
+                    mimeType = ao["mimeType"]?.jsonPrimitive?.contentOrNull ?: "image/jpeg",
+                    bytes = ao["bytes"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    kind = ao["kind"]?.jsonPrimitive?.contentOrNull ?: "image"
+                )
+            }.getOrNull()
+        }.orEmpty()
         return HubMessageDto(
             id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L,
             role = obj["role"]?.jsonPrimitive?.contentOrNull ?: "assistant",
@@ -1223,6 +1275,7 @@ class BigJingjingClient {
             toolsUsed = tools,
             steps = steps,
             visuals = visuals,
+            attachments = attachments,
             agyConversationId = obj["agyConversationId"]?.jsonPrimitive?.contentOrNull ?: "",
             createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
             readAt = obj["readAt"]?.jsonPrimitive?.longOrNull

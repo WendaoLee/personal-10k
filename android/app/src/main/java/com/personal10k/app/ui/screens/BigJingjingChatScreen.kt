@@ -54,6 +54,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
@@ -112,6 +113,7 @@ import androidx.core.content.FileProvider
 import com.personal10k.app.R
 import com.personal10k.app.data.ai.AttachedDocument
 import com.personal10k.app.data.ai.EncodedImage
+import com.personal10k.app.data.ai.HubAttachmentDto
 import com.personal10k.app.data.ai.HubConnectionState
 import com.personal10k.app.data.ai.HubMessageDto
 import com.personal10k.app.data.ai.HubNotificationHelper
@@ -119,7 +121,10 @@ import com.personal10k.app.data.ai.HubQueuedItemDto
 import com.personal10k.app.data.ai.HubStepDto
 import com.personal10k.app.data.ai.HubVisualCardDto
 import com.personal10k.app.ui.components.BigJingjingPetAvatar
+import com.personal10k.app.ui.components.ChatImageLightboxDialog
+import com.personal10k.app.ui.components.HubAttachmentImageStrip
 import com.personal10k.app.ui.components.JingjingState
+import com.personal10k.app.ui.components.LegacyImageBadge
 import com.personal10k.app.ui.components.MarkdownText
 import com.personal10k.app.ui.theme.LocalP10kPalette
 import kotlinx.coroutines.delay
@@ -130,6 +135,39 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val hubTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val legacyImageTagRegex = Regex("^\\[附带\\s*(\\d+)\\s*张图片]\\s*")
+
+private sealed class HubTimelineEntry(val key: String) {
+    class Single(val msg: HubMessageDto) : HubTimelineEntry("msg_${msg.id}")
+    class ActivityCluster(val items: List<HubMessageDto>) : HubTimelineEntry("cluster_${items.first().id}")
+}
+
+private fun isBackgroundActivityMsg(msg: HubMessageDto): Boolean {
+    return msg.kind == "peer_dialogue" || msg.kind == "context_ingest" || msg.sourceLabel.contains("↔")
+}
+
+private fun buildHubTimelineEntries(messages: List<HubMessageDto>): List<HubTimelineEntry> {
+    if (messages.isEmpty()) return emptyList()
+    val out = ArrayList<HubTimelineEntry>(messages.size)
+    var i = 0
+    while (i < messages.size) {
+        val m = messages[i]
+        if (isBackgroundActivityMsg(m)) {
+            val group = mutableListOf(m)
+            var j = i + 1
+            while (j < messages.size && isBackgroundActivityMsg(messages[j])) {
+                group.add(messages[j])
+                j++
+            }
+            out.add(HubTimelineEntry.ActivityCluster(group))
+            i = j
+        } else {
+            out.add(HubTimelineEntry.Single(m))
+            i++
+        }
+    }
+    return out
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -173,6 +211,7 @@ fun BigJingjingChatScreen(
     onClearScrollTarget: () -> Unit = {},
     onOpenProactiveInbox: () -> Unit = {},
     onMarkProactiveRead: (Long) -> Unit = {},
+    onResolveAttachment: suspend (HubAttachmentDto) -> String? = { null },
     onNewTopic: () -> Unit,
     onSendTestPush: () -> Unit,
     onOpenUrl: (String) -> Unit = {},
@@ -193,6 +232,26 @@ fun BigJingjingChatScreen(
     var voiceElapsedSec by remember { mutableIntStateOf(0) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var inspectedCluster by remember { mutableStateOf<List<HubMessageDto>?>(null) }
+    var lightboxPath by remember { mutableStateOf<String?>(null) }
+
+    ChatImageLightboxDialog(
+        filePath = lightboxPath,
+        onDismiss = { lightboxPath = null }
+    )
+
+    inspectedCluster?.let { clusterItems ->
+        ModalBottomSheet(
+            onDismissRequest = { inspectedCluster = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = palette.canvas
+        ) {
+            HubActivityClusterSheet(
+                items = clusterItems,
+                onOpenUrl = onOpenUrl
+            )
+        }
+    }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -286,17 +345,22 @@ fun BigJingjingChatScreen(
     val latestOnCancelVoice by rememberUpdatedState(onCancelVoice)
     val cancelThresholdPx = with(density) { 64.dp.toPx() }
 
-    val chatBg = if (palette.isDark) Color(0xFF0A0C12) else Color(0xFFF6F8FC)
-    val softFill = if (palette.isDark) Color(0xFF151924) else Color(0xFFEDF0F7)
-    val hairline = palette.border.copy(alpha = if (palette.isDark) 0.55f else 0.72f)
-    val userBubbleBg = if (palette.isDark) Color(0xFF1A2945) else Color(0xFFE7F0FF)
-    val cardBg = if (palette.isDark) Color(0xFF141824) else Color.White
+    // Pure clean flagship chat canvas (identical clarity to Little Jingjing; zero cluttered grey-on-white card stack)
+    val chatBg = if (palette.isDark) Color(0xFF0C0C0E) else Color.White
+    val softFill = if (palette.isDark) Color(0xFF19191D) else Color(0xFFF3F4F6)
+    val hairline = if (palette.isDark) Color(0xFF26262C) else Color(0xFFECEEF2)
+    val userBubbleBg = if (palette.isDark) Color(0xFF1A2B44) else Color(0xFFEBF3FF)
+    val cardBg = if (palette.isDark) Color(0xFF151821) else Color(0xFFF6F8FB)
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val floatBtnBg = if (palette.isDark) Color(0xFF1B2030).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.94f)
     val floatBtnShadow = if (palette.isDark) 0.dp else 5.dp
 
+    val timelineEntries = remember(messages) { buildHubTimelineEntries(messages) }
     var didInitialScroll by remember { mutableStateOf(false) }
     var highlightedMsgId by remember { mutableStateOf<Long?>(null) }
+    var pendingAnchorKey by remember { mutableStateOf<String?>(null) }
+    var pendingAnchorOffset by remember { mutableIntStateOf(0) }
+    var prevOldestMsgId by remember { mutableStateOf(0L) }
     val isNearBottom by remember {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -309,7 +373,21 @@ fun BigJingjingChatScreen(
         }
     }
     val topHeaderOffset = if (hasMoreHistory) 1 else 0
-    val totalListCount = topHeaderOffset + messages.size + if (isSending || streamingText.isNotBlank()) 1 else 0
+    val totalListCount = topHeaderOffset + timelineEntries.size + if (isSending || streamingText.isNotBlank()) 1 else 0
+
+    // Preserve exact viewport anchor when older history pages are prepended at the top
+    val curOldestMsgId = messages.firstOrNull { it.id > 0L }?.id ?: 0L
+    LaunchedEffect(curOldestMsgId, timelineEntries.size) {
+        val anchorKey = pendingAnchorKey
+        if (anchorKey != null && curOldestMsgId > 0L && prevOldestMsgId > 0L && curOldestMsgId < prevOldestMsgId) {
+            val idx = timelineEntries.indexOfFirst { it.key == anchorKey }
+            if (idx >= 0) {
+                listState.scrollToItem(topHeaderOffset + idx, pendingAnchorOffset)
+            }
+            pendingAnchorKey = null
+        }
+        if (curOldestMsgId > 0L) prevOldestMsgId = curOldestMsgId
+    }
 
     LaunchedEffect(totalListCount) {
         if (totalListCount > 0 && !didInitialScroll && scrollTargetId == null) {
@@ -318,15 +396,21 @@ fun BigJingjingChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, streamingText.length, liveSteps.size) {
-        if (totalListCount > 0 && didInitialScroll && isNearBottom && scrollTargetId == null) {
+    val latestRealId = messages.lastOrNull()?.id ?: 0L
+    LaunchedEffect(latestRealId, streamingText.length, liveSteps.size, isSending) {
+        if (totalListCount > 0 && didInitialScroll && pendingAnchorKey == null && isNearBottom && scrollTargetId == null) {
             listState.scrollToItem(totalListCount - 1, 100_000)
         }
     }
 
-    LaunchedEffect(scrollTargetId, messages.size) {
+    LaunchedEffect(scrollTargetId, timelineEntries.size) {
         val target = scrollTargetId ?: return@LaunchedEffect
-        val idx = messages.indexOfFirst { it.id == target.first }
+        val idx = timelineEntries.indexOfFirst { entry ->
+            when (entry) {
+                is HubTimelineEntry.Single -> entry.msg.id == target.first
+                is HubTimelineEntry.ActivityCluster -> entry.items.any { it.id == target.first }
+            }
+        }
         if (idx >= 0) {
             didInitialScroll = true
             listState.animateScrollToItem(topHeaderOffset + idx)
@@ -440,12 +524,12 @@ fun BigJingjingChatScreen(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 14.dp,
-                        end = 14.dp,
+                        start = 16.dp,
+                        end = 16.dp,
                         top = statusBarTopDp + 86.dp,
                         bottom = 16.dp
                     ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     if (hasMoreHistory) {
                         item(key = "hub_load_older") {
@@ -459,7 +543,12 @@ fun BigJingjingChatScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(softFill)
-                                        .clickable(enabled = !isLoadingOlder) { onLoadOlder() }
+                                        .clickable(enabled = !isLoadingOlder) {
+                                            val firstVisibleEntryIdx = (listState.firstVisibleItemIndex - topHeaderOffset).coerceAtLeast(0)
+                                            pendingAnchorKey = timelineEntries.getOrNull(firstVisibleEntryIdx)?.key
+                                            pendingAnchorOffset = listState.firstVisibleItemScrollOffset
+                                            onLoadOlder()
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -481,22 +570,38 @@ fun BigJingjingChatScreen(
                             }
                         }
                     }
-                    items(messages, key = { it.id }) { msg ->
-                        HubMessageItem(
-                            msg = msg,
-                            userBubbleBg = userBubbleBg,
-                            cardBg = cardBg,
-                            hairline = hairline,
-                            isSending = isSending,
-                            isHighlighted = highlightedMsgId == msg.id,
-                            onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
-                            onRetryFailed = onRetryFailed,
-                            onDismissFailed = onDismissFailed,
-                            onRetryError = onRetryError,
-                            onDismissError = onDismissError,
-                            onMarkProactiveRead = onMarkProactiveRead,
-                            onOpenUrl = onOpenUrl
-                        )
+                    items(timelineEntries, key = { it.key }) { entry ->
+                        when (entry) {
+                            is HubTimelineEntry.ActivityCluster -> {
+                                HubActivityClusterRow(
+                                    items = entry.items,
+                                    softFill = softFill,
+                                    isHighlighted = entry.items.any { it.id == highlightedMsgId },
+                                    onClick = { inspectedCluster = entry.items }
+                                )
+                            }
+                            is HubTimelineEntry.Single -> {
+                                val msg = entry.msg
+                                HubMessageItem(
+                                    msg = msg,
+                                    userBubbleBg = userBubbleBg,
+                                    cardBg = cardBg,
+                                    softFill = softFill,
+                                    hairline = hairline,
+                                    isSending = isSending,
+                                    isHighlighted = highlightedMsgId == msg.id,
+                                    onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
+                                    onRetryFailed = onRetryFailed,
+                                    onDismissFailed = onDismissFailed,
+                                    onRetryError = onRetryError,
+                                    onDismissError = onDismissError,
+                                    onMarkProactiveRead = onMarkProactiveRead,
+                                    onResolveAttachment = onResolveAttachment,
+                                    onOpenImagePath = { lightboxPath = it },
+                                    onOpenUrl = onOpenUrl
+                                )
+                            }
+                        }
                     }
                     if (isSending || streamingText.isNotBlank()) {
                         item(key = "hub_streaming_row") {
@@ -505,7 +610,7 @@ fun BigJingjingChatScreen(
                                 statusNote = statusNote,
                                 liveSteps = liveSteps,
                                 turnStartMs = turnStartMs,
-                                cardBg = cardBg,
+                                softFill = softFill,
                                 hairline = hairline,
                                 onOpenUrl = onOpenUrl
                             )
@@ -1089,6 +1194,7 @@ private fun HubMessageItem(
     msg: HubMessageDto,
     userBubbleBg: Color,
     cardBg: Color,
+    softFill: Color,
     hairline: Color,
     isSending: Boolean = false,
     isHighlighted: Boolean = false,
@@ -1098,6 +1204,8 @@ private fun HubMessageItem(
     onRetryError: (Long) -> Unit = {},
     onDismissError: (Long) -> Unit = {},
     onMarkProactiveRead: (Long) -> Unit = {},
+    onResolveAttachment: suspend (HubAttachmentDto) -> String? = { null },
+    onOpenImagePath: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -1106,7 +1214,6 @@ private fun HubMessageItem(
         else Instant.ofEpochMilli(msg.createdAt).atZone(ZoneId.systemDefault()).format(hubTimeFmt)
     }
 
-    val isPeerDialogue = msg.kind == "peer_dialogue" || msg.sourceLabel.contains("↔")
     val isVisualCardBlock = msg.kind == "visual_card" && msg.visuals.isNotEmpty()
 
     when {
@@ -1128,90 +1235,10 @@ private fun HubMessageItem(
             }
         }
 
-        isPeerDialogue -> {
-            HubPeerDialogueCard(
-                msg = msg,
-                timeLabel = timeLabel,
-                cardBg = cardBg,
-                hairline = hairline,
-                onOpenUrl = onOpenUrl
-            )
-        }
-
-        msg.kind == "context_ingest" -> {
-            var expanded by remember(msg.id) { mutableStateOf(msg.text.length <= 160) }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(cardBg)
-                    .border(0.6.dp, palette.accent.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(palette.accentSoft)
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = msg.sourceLabel.ifBlank { "跨端同步" },
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (timeLabel.isNotEmpty()) {
-                            Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
-                        }
-                        Icon(
-                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = palette.ink3,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                if (msg.title.isNotBlank()) {
-                    Text(
-                        text = msg.title,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.ink
-                    )
-                }
-                if (expanded) {
-                    MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
-                } else {
-                    Text(
-                        text = msg.text.replace(Regex("[*#`>]"), "").replace("\n", " "),
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        color = palette.ink2,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
         msg.kind == "error_local" -> {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1224,20 +1251,19 @@ private fun HubMessageItem(
                         allowSleep = false,
                         framed = true
                     )
-                    Text("大鲸鲸", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.negative)
+                    Text("大鲸鲸", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.negative)
                 }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(palette.negative.copy(alpha = 0.08f))
-                        .border(0.6.dp, palette.negative.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 13.dp, vertical = 11.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = msg.text,
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         lineHeight = 20.sp,
                         color = palette.negative
                     )
@@ -1270,7 +1296,7 @@ private fun HubMessageItem(
                         Text(
                             text = "关闭",
                             fontSize = 12.sp,
-                            color = palette.ink3,
+                            color = palette.ink2,
                             modifier = Modifier
                                 .clickable { onDismissError(msg.id) }
                                 .padding(horizontal = 4.dp, vertical = 3.dp)
@@ -1282,101 +1308,114 @@ private fun HubMessageItem(
 
         msg.kind == "proactive" -> {
             val isUnread = msg.readAt == null
-            val borderColor by animateColorAsState(
+            val highlightFill by animateColorAsState(
                 targetValue = when {
-                    isHighlighted -> palette.teal
-                    isUnread -> palette.teal.copy(alpha = 0.55f)
-                    else -> palette.teal.copy(alpha = 0.28f)
+                    isHighlighted -> palette.teal.copy(alpha = 0.12f)
+                    isUnread -> if (palette.isDark) Color(0xFF121E24) else Color(0xFFF0FAFC)
+                    else -> cardBg
                 },
-                animationSpec = tween(320),
-                label = "proactiveBorder"
+                animationSpec = tween(300),
+                label = "proactiveBg"
             )
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(if (isHighlighted) palette.teal.copy(alpha = 0.09f) else cardBg)
-                    .border(if (isHighlighted) 1.2.dp else 0.6.dp, borderColor, RoundedCornerShape(16.dp))
+                    .background(highlightFill)
+                    .then(
+                        if (isUnread || isHighlighted) Modifier.border(
+                            0.8.dp,
+                            palette.teal.copy(alpha = if (isHighlighted) 0.7f else 0.35f),
+                            RoundedCornerShape(16.dp)
+                        ) else Modifier
+                    )
                     .clickable(enabled = isUnread) { onMarkProactiveRead(msg.id) }
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (isUnread) palette.teal else palette.teal.copy(alpha = 0.45f))
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (isUnread) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.teal)
-                                )
-                            }
-                            Text(
-                                text = msg.title.ifBlank { msg.sourceLabel.ifBlank { "主动提醒" } },
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (timeLabel.isNotEmpty()) {
-                            Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
-                        }
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isUnread) palette.teal else palette.teal.copy(alpha = 0.45f))
+                        )
+                        Text(
+                            text = msg.title.ifBlank { msg.sourceLabel.ifBlank { "主动提醒" } },
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
+                    if (timeLabel.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(timeLabel, fontSize = 11.5.sp, color = palette.ink2)
+                    }
                 }
+                MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
             }
         }
 
         msg.role == "user" -> {
             val isSendingLocal = msg.kind == "sending_local"
             val isFailedLocal = msg.kind == "failed_local"
+            val legacyMatch = remember(msg.text) { legacyImageTagRegex.find(msg.text) }
+            val legacyImgCount = legacyMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val cleanText = remember(msg.text, msg.attachments.size, legacyImgCount) {
+                val stripped = if (legacyMatch != null) msg.text.removeRange(legacyMatch.range).trim() else msg.text.trim()
+                if ((msg.attachments.isNotEmpty() || legacyImgCount > 0) && stripped == "请查看我发来的图片") "" else stripped
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 290.dp)
-                        .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
-                        .background(
-                            if (isFailedLocal) userBubbleBg.copy(alpha = 0.65f)
-                            else if (isSendingLocal) userBubbleBg.copy(alpha = 0.82f)
-                            else userBubbleBg
-                        )
-                        .then(
-                            if (isFailedLocal) Modifier.border(
-                                0.8.dp,
-                                palette.negative.copy(alpha = 0.45f),
-                                RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)
-                            ) else Modifier
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = msg.text,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        color = palette.ink
+                if (msg.attachments.isNotEmpty()) {
+                    HubAttachmentImageStrip(
+                        attachments = msg.attachments,
+                        resolvePath = onResolveAttachment,
+                        onOpenPath = onOpenImagePath
                     )
+                } else if (legacyImgCount > 0) {
+                    LegacyImageBadge(count = legacyImgCount)
+                }
+                if (cleanText.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 296.dp)
+                            .clip(RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp))
+                            .background(
+                                if (isFailedLocal) userBubbleBg.copy(alpha = 0.65f)
+                                else if (isSendingLocal) userBubbleBg.copy(alpha = 0.84f)
+                                else userBubbleBg
+                            )
+                            .then(
+                                if (isFailedLocal) Modifier.border(
+                                    0.8.dp,
+                                    palette.negative.copy(alpha = 0.45f),
+                                    RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
+                                ) else Modifier
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = cleanText,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            color = palette.ink
+                        )
+                    }
                 }
                 if (isSendingLocal) {
                     Row(
@@ -1387,12 +1426,12 @@ private fun HubMessageItem(
                         CircularProgressIndicator(
                             modifier = Modifier.size(10.dp),
                             strokeWidth = 1.4.dp,
-                            color = palette.ink3
+                            color = palette.ink2
                         )
                         Text(
                             text = msg.sourceLabel.ifBlank { "发送中…" },
-                            fontSize = 11.sp,
-                            color = palette.ink3
+                            fontSize = 11.5.sp,
+                            color = palette.ink2
                         )
                     }
                 } else if (isFailedLocal) {
@@ -1426,7 +1465,7 @@ private fun HubMessageItem(
                         Text(
                             text = "删除",
                             fontSize = 11.5.sp,
-                            color = palette.ink3,
+                            color = palette.ink2,
                             modifier = Modifier
                                 .clickable { onDismissFailed(msg.id) }
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
@@ -1437,10 +1476,18 @@ private fun HubMessageItem(
         }
 
         else -> {
+            // Flat editorial layout directly on pure canvas (zero outer card clutter!)
             var traceExpanded by remember(msg.id) { mutableStateOf(false) }
+            var copiedJustNow by remember(msg.id) { mutableStateOf(false) }
+            LaunchedEffect(copiedJustNow) {
+                if (copiedJustNow) {
+                    delay(1400L)
+                    copiedJustNow = false
+                }
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1453,89 +1500,259 @@ private fun HubMessageItem(
                         allowSleep = false,
                         framed = true
                     )
-                    Text("大鲸鲸", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
+                    Text("大鲸鲸", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
                     if (timeLabel.isNotEmpty()) {
-                        Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
+                        Text(timeLabel, fontSize = 11.5.sp, color = palette.ink3)
                     }
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(cardBg)
-                        .border(0.5.dp, hairline, RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (msg.steps.isNotEmpty()) {
-                        val totalSec = remember(msg.steps) {
-                            val sum = msg.steps.sumOf { it.durationSec }
-                            if (sum >= 0.1) String.format(Locale.US, " · %.1fs", sum) else ""
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(palette.accentSoft)
-                                .clickable { traceExpanded = !traceExpanded }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "已核对 ${msg.steps.size} 步$totalSec",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.accent
-                            )
-                            Icon(
-                                imageVector = if (traceExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        if (traceExpanded) {
-                            HubStepTimelineBox(steps = msg.steps, hairline = hairline)
-                        }
+
+                if (msg.steps.isNotEmpty()) {
+                    val totalSec = remember(msg.steps) {
+                        val sum = msg.steps.sumOf { it.durationSec }
+                        if (sum >= 0.1) String.format(Locale.US, " · %.1fs", sum) else ""
                     }
-
-                    MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
-
-                    if (msg.visuals.isNotEmpty()) {
-                        msg.visuals.forEach { card ->
-                            HubVisualCardBlock(
-                                card = card,
-                                cardBg = if (palette.isDark) Color(0xFF151922) else Color(0xFFF7F9FC),
-                                hairline = hairline,
-                                timeLabel = "",
-                                standalone = false,
-                                onOpenUrl = onOpenUrl
-                            )
-                        }
-                    }
-
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(softFill)
+                            .clickable { traceExpanded = !traceExpanded }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "已核对 ${msg.steps.size} 步$totalSec",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.ink2
+                        )
+                        Icon(
+                            imageVector = if (traceExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = palette.ink2,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    if (traceExpanded) {
+                        HubStepTimelineBox(steps = msg.steps, hairline = hairline)
+                    }
+                }
+
+                MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
+
+                if (msg.visuals.isNotEmpty()) {
+                    msg.visuals.forEach { card ->
+                        HubVisualCardBlock(
+                            card = card,
+                            cardBg = cardBg,
+                            hairline = hairline,
+                            timeLabel = "",
+                            standalone = false,
+                            onOpenUrl = onOpenUrl
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.padding(top = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                onCopy()
+                                copiedJustNow = true
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (copiedJustNow) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "复制",
+                            tint = if (copiedJustNow) palette.positive else palette.ink3,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (copiedJustNow) "已复制" else "复制",
+                            fontSize = 11.5.sp,
+                            color = if (copiedJustNow) palette.positive else palette.ink3
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact, high-contrast single-line strip collapsing consecutive background peer dialogues
+ * and cross-device sync events so the main conversation stream stays calm and readable.
+ */
+@Composable
+private fun HubActivityClusterRow(
+    items: List<HubMessageDto>,
+    softFill: Color,
+    isHighlighted: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    val latest = items.lastOrNull() ?: return
+    val timeLabel = remember(latest.createdAt) {
+        if (latest.createdAt <= 0L) ""
+        else Instant.ofEpochMilli(latest.createdAt).atZone(ZoneId.systemDefault()).format(hubTimeFmt)
+    }
+    val summaryLabel = remember(items) {
+        if (items.size == 1) {
+            val m = items[0]
+            val src = m.sourceLabel.ifBlank { if (m.kind == "context_ingest") "跨端同步" else "跨端协作" }
+            if (m.title.isNotBlank() && m.title != src) "$src · ${m.title}" else src
+        } else {
+            val partners = items.mapNotNull { m ->
+                when {
+                    m.sourceLabel.contains("阿霁") -> "阿霁"
+                    m.sourceLabel.contains("小鲸鲸") -> "小鲸鲸"
+                    m.kind == "context_ingest" -> "跨端同步"
+                    else -> null
+                }
+            }.distinct()
+            val who = if (partners.isNotEmpty()) partners.joinToString(" / ") else "跨端协作"
+            "$who · ${items.size} 条记录"
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isHighlighted) palette.accentSoft else softFill)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Forum,
+            contentDescription = null,
+            tint = palette.indigo,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = summaryLabel,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (timeLabel.isNotEmpty()) {
+            Text(timeLabel, fontSize = 11.5.sp, color = palette.ink2)
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "查看详情",
+            tint = palette.ink2,
+            modifier = Modifier.size(17.dp)
+        )
+    }
+}
+
+@Composable
+private fun HubActivityClusterSheet(
+    items: List<HubMessageDto>,
+    onOpenUrl: (String) -> Unit
+) {
+    val palette = LocalP10kPalette.current
+    val surfaceBg = if (palette.isDark) Color(0xFF161922) else Color.White
+    val bigBg = if (palette.isDark) Color(0xFF1C202B) else Color(0xFFF4F6FA)
+    val peerBg = if (palette.isDark) palette.indigo.copy(alpha = 0.16f) else palette.indigo.copy(alpha = 0.08f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = if (items.size == 1) items[0].title.ifBlank { items[0].sourceLabel.ifBlank { "跨端记录" } } else "跨端协作记录 (${items.size} 条)",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.ink
+        )
+        items.forEach { msg ->
+            val timeLabel = remember(msg.createdAt) {
+                if (msg.createdAt <= 0L) ""
+                else Instant.ofEpochMilli(msg.createdAt).atZone(ZoneId.systemDefault()).format(hubTimeFmt)
+            }
+            val isPeer = msg.kind == "peer_dialogue" || msg.sourceLabel.contains("↔")
+            val turns = remember(msg.text, isPeer) {
+                if (isPeer) parsePeerDialogueTurns(msg.text) else emptyList()
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(surfaceBg)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = msg.sourceLabel.ifBlank { "跨端记录" },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.indigo
+                    )
+                    if (timeLabel.isNotEmpty()) {
+                        Text(timeLabel, fontSize = 12.sp, color = palette.ink2)
+                    }
+                }
+                if (msg.title.isNotBlank() && msg.title != msg.sourceLabel) {
+                    Text(
+                        text = msg.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.ink
+                    )
+                }
+                if (isPeer && turns.isNotEmpty()) {
+                    turns.forEach { turn ->
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable(onClick = onCopy)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (turn.isBigJingjing) bigBg else peerBg)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制", tint = palette.ink3, modifier = Modifier.size(13.dp))
-                            Text("复制", fontSize = 11.sp, color = palette.ink3)
+                            if (turn.speaker.isNotBlank()) {
+                                Text(
+                                    text = turn.speaker,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (turn.isBigJingjing) palette.ink2 else palette.indigo
+                                )
+                            }
+                            MarkdownText(markdown = turn.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
                         }
                     }
+                } else {
+                    MarkdownText(markdown = msg.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
                 }
             }
         }
@@ -1591,168 +1808,6 @@ private fun parsePeerDialogueTurns(rawText: String): List<PeerDialogueTurn> {
 }
 
 /**
- * Dedicated standalone collapsible block for cross-agent dialogues (e.g. 大鲸鲸 ↔ 阿霁 / 小鲸鲸).
- * Supports both legacy single-round Q&A and merged multi-round back-and-forth threads.
- */
-@Composable
-private fun HubPeerDialogueCard(
-    msg: HubMessageDto,
-    timeLabel: String,
-    cardBg: Color,
-    hairline: Color,
-    onOpenUrl: (String) -> Unit
-) {
-    val palette = LocalP10kPalette.current
-    var expanded by remember(msg.id) { mutableStateOf(false) }
-
-    val turns = remember(msg.text) { parsePeerDialogueTurns(msg.text) }
-    val roundCount = remember(turns) {
-        if (turns.size <= 2) 1 else (turns.size + 1) / 2
-    }
-
-    val bigBg = if (palette.isDark) Color(0xFF151922) else Color(0xFFF6F8FC)
-    val peerBg = if (palette.isDark) palette.indigo.copy(alpha = 0.13f) else palette.indigo.copy(alpha = 0.06f)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(cardBg)
-            .border(0.6.dp, palette.indigo.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-            .clickable { expanded = !expanded }
-            .padding(13.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(palette.indigo.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Forum,
-                    contentDescription = null,
-                    tint = palette.indigo,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            Text(
-                text = msg.sourceLabel.ifBlank { "跨端对话" },
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.indigo,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (msg.title.isNotBlank() && msg.title != msg.sourceLabel) {
-                Text(
-                    text = "· ${msg.title}",
-                    fontSize = 12.sp,
-                    color = palette.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            if (roundCount > 1) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.indigo.copy(alpha = 0.12f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "${roundCount}轮",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.indigo
-                    )
-                }
-            }
-            if (timeLabel.isNotEmpty()) {
-                Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
-            }
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = palette.ink3,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        if (!expanded) {
-            val firstTurn = turns.firstOrNull()
-            val lastTurn = turns.lastOrNull()
-            if (firstTurn != null && lastTurn != null && turns.size >= 2) {
-                val firstPrefix = if (firstTurn.speaker.isNotBlank()) "${firstTurn.speaker}：" else ""
-                Text(
-                    text = "$firstPrefix${firstTurn.text.replace(Regex("[*#`>]"), "").replace("\n", " ")}",
-                    fontSize = 12.5.sp,
-                    color = palette.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val lastPrefix = if (lastTurn.speaker.isNotBlank()) "${lastTurn.speaker}：" else ""
-                Text(
-                    text = "$lastPrefix${lastTurn.text.replace(Regex("[*#`>]"), "").replace("\n", " ")}",
-                    fontSize = 13.sp,
-                    lineHeight = 18.5.sp,
-                    color = palette.ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else if (lastTurn != null) {
-                Text(
-                    text = lastTurn.text.replace(Regex("[*#`>]"), "").replace("\n", " "),
-                    fontSize = 13.sp,
-                    lineHeight = 18.5.sp,
-                    color = palette.ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        } else {
-            turns.forEachIndexed { idx, turn ->
-                val isSelf = turn.isBigJingjing
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelf) bigBg else peerBg)
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (turn.speaker.isNotBlank()) {
-                        Text(
-                            text = turn.speaker,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isSelf) palette.ink3 else palette.indigo
-                        )
-                    }
-                    MarkdownText(markdown = turn.text, textColor = palette.ink, onOpenUrl = onOpenUrl)
-                }
-                if (roundCount > 1 && idx % 2 == 1 && idx < turns.lastIndex) {
-                    HorizontalDivider(
-                        color = hairline.copy(alpha = 0.6f),
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
  * Live generation block:
  * - Default collapsed: shows ONLY the latest active step + live elapsed timer + expand chevron.
  * - Tap to expand: reveals the complete vertical step timeline with done/running states & durations.
@@ -1763,7 +1818,7 @@ private fun HubStreamingCard(
     statusNote: String?,
     liveSteps: List<HubStepDto>,
     turnStartMs: Long,
-    cardBg: Color,
+    softFill: Color,
     hairline: Color,
     onOpenUrl: (String) -> Unit
 ) {
@@ -1802,7 +1857,7 @@ private fun HubStreamingCard(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1817,74 +1872,64 @@ private fun HubStreamingCard(
                 framed = true,
                 showActiveRing = true
             )
-            Text("大鲸鲸", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
+            Text("大鲸鲸", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
             Spacer(Modifier.weight(1f))
             if (turnStartMs > 0L) {
                 Text(
                     text = String.format(Locale.US, "%.1fs", elapsedSec),
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     color = palette.accent,
                     fontWeight = FontWeight.Medium
                 )
             }
         }
 
-        Column(
+        // Single-line high-contrast live status strip (tap to expand steps when available)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(cardBg)
-                .border(0.5.dp, hairline, RoundedCornerShape(16.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(softFill)
+                .then(if (liveSteps.isNotEmpty()) Modifier.clickable { expanded = !expanded } else Modifier)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Single-line active step bar (default) — tap to expand full step timeline
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .then(if (liveSteps.isNotEmpty()) Modifier.clickable { expanded = !expanded } else Modifier)
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(13.dp),
-                    strokeWidth = 1.8.dp,
-                    color = palette.accent
-                )
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.8.dp,
+                color = palette.accent
+            )
+            Text(
+                text = liveLabel,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (liveSteps.isNotEmpty()) {
                 Text(
-                    text = liveLabel,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    text = "${liveSteps.size}步",
+                    fontSize = 11.5.sp,
+                    color = palette.ink2
                 )
-                if (liveSteps.isNotEmpty()) {
-                    Text(
-                        text = "${liveSteps.size}步",
-                        fontSize = 11.sp,
-                        color = palette.ink3
-                    )
-                    Icon(
-                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = palette.ink3,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = palette.ink2,
+                    modifier = Modifier.size(16.dp)
+                )
             }
+        }
 
-            if (expanded && liveSteps.isNotEmpty()) {
-                HubStepTimelineBox(steps = liveSteps, hairline = hairline)
-            }
+        if (expanded && liveSteps.isNotEmpty()) {
+            HubStepTimelineBox(steps = liveSteps, hairline = hairline)
+        }
 
-            if (text.isNotBlank()) {
-                HorizontalDivider(color = hairline, thickness = 0.6.dp)
-                MarkdownText(markdown = text, textColor = palette.ink, onOpenUrl = onOpenUrl)
-            }
+        if (text.isNotBlank()) {
+            MarkdownText(markdown = text, textColor = palette.ink, onOpenUrl = onOpenUrl)
         }
     }
 }
@@ -1982,7 +2027,7 @@ private fun HubVisualCardBlock(
     onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
-    val itemFill = if (palette.isDark) Color(0xFF1F2532) else Color(0xFFF4F6FA)
+    val itemFill = if (palette.isDark) Color(0xFF1F2532) else Color.White
 
     fun statusColor(st: String): Color = when (st.lowercase()) {
         "done", "positive" -> palette.positive
@@ -2063,7 +2108,7 @@ private fun HubVisualCardBlock(
                 }
                 Text(
                     text = card.title.ifBlank { "概览" },
-                    fontSize = if (standalone) 14.5.sp else 13.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.ink,
                     maxLines = 1,
@@ -2071,14 +2116,14 @@ private fun HubVisualCardBlock(
                 )
             }
             if (timeLabel.isNotEmpty()) {
-                Text(timeLabel, fontSize = 11.sp, color = palette.ink3)
+                Text(timeLabel, fontSize = 12.sp, color = palette.ink2)
             } else if (card.subtitle.isNotBlank()) {
-                Text(card.subtitle, fontSize = 11.5.sp, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(card.subtitle, fontSize = 12.sp, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
         if (standalone && card.subtitle.isNotBlank()) {
-            Text(card.subtitle, fontSize = 12.sp, color = palette.ink2)
+            Text(card.subtitle, fontSize = 13.sp, color = palette.ink2)
         }
 
         when (card.cardType) {
@@ -2258,7 +2303,7 @@ private fun HubVisualCardBlock(
                                 ) {
                                     Text(
                                         text = item.label,
-                                        fontSize = 13.5.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = if (isDone) palette.ink2 else palette.ink,
                                         modifier = Modifier.weight(1f)
@@ -2266,14 +2311,14 @@ private fun HubVisualCardBlock(
                                     if (item.value.isNotBlank()) {
                                         Text(
                                             text = item.value,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 12.5.sp,
                                             color = accentCol,
-                                            fontWeight = FontWeight.Medium
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }
                                 if (item.note.isNotBlank()) {
-                                    Text(item.note, fontSize = 12.sp, color = palette.ink2, lineHeight = 17.sp)
+                                    Text(item.note, fontSize = 13.sp, color = palette.ink2, lineHeight = 19.sp)
                                 }
                             }
                         }
