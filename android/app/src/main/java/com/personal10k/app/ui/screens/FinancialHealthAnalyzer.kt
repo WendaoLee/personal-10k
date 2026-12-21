@@ -101,20 +101,20 @@ object FinancialHealthAnalyzer {
         val liquidRatio = if (totalAssets > 0.01) liquidNet / totalAssets else 0.0
         val (liqPts, liqLevel, liqBadge) = when {
             liquidNet < 0 -> {
-                alerts.add("${t("净流动资金", "流动净额")}为负，流动金融资产不足以覆盖短期负债")
+                alerts.add("${t("净流动资金", "可用活钱")}为负，流动资产不足以覆盖流动负债")
                 Triple(4.0, HealthLevel.RISK, "透支")
             }
             liquidRatio >= 0.15 -> Triple(25.0, HealthLevel.GOOD, "充裕")
             liquidRatio >= 0.06 -> Triple(17.0, HealthLevel.WARN, "偏薄")
             else -> {
-                alerts.add("${t("净流动资金", "流动净额")}占比仅 ${pctStr(liquidRatio)}，应急缓冲偏薄")
+                alerts.add("${t("净流动资金", "可用活钱")}占比仅 ${pctStr(liquidRatio)}，应急缓冲偏薄")
                 Triple(9.0, HealthLevel.RISK, "偏低")
             }
         }
         earnedPoints += liqPts
         maxPoints += 25.0
         val liquidMetric = HealthMetricItem(
-            title = t("净流动占比", "流动净额占比"),
+            title = t("净流动占比", "活钱缓冲"),
             valueText = pctStr(liquidRatio),
             ratio01 = (liquidRatio.toFloat().coerceAtLeast(0f) / 0.5f).coerceIn(0f, 1f),
             badge = liqBadge,

@@ -498,7 +498,7 @@ fun BriefScreen(
                         VerticalHairline(palette.border)
                         EditorialStat(t("总负债", "总欠款"), MoneyFmt.wan(k.totalLiab, masked), palette.negative, Modifier.weight(1f).padding(start = 12.dp))
                         VerticalHairline(palette.border)
-                        EditorialStat(t("现金储备", "可用现金"), MoneyFmt.wan(k.cashTotal, masked), palette.accent, Modifier.weight(1f).padding(start = 12.dp))
+                        EditorialStat("流动现金", MoneyFmt.wan(k.cashTotal, masked), palette.accent, Modifier.weight(1f).padding(start = 12.dp))
                     }
                 }
             }
