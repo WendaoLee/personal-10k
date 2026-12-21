@@ -1627,6 +1627,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             readPersonalMemoForTool(paired, query, scope)
                         }
                     },
+                    onSyncLedger = _credentials.value?.let {
+                        {
+                            val outcome = repo.syncNow(creds.getSelectedPeriodKey())
+                            _lastSyncTime.value = creds.getLastSyncTime()
+                            org.json.JSONObject().apply {
+                                put("ok", true)
+                                put("syncedCount", outcome.syncedCount)
+                                put("duplicateCount", outcome.duplicateCount)
+                                put("rejectedCount", outcome.rejectedCount)
+                                put("serverTime", outcome.serverTime)
+                                snapshot.value?.kpis?.let { k ->
+                                    put("totalAssets", k.totalAssets)
+                                    put("totalLiab", k.totalLiab)
+                                    put("totalEquity", k.totalEquity)
+                                    put("cashTotal", k.cashTotal)
+                                    put("liquidNetFinancial", k.liquidNetFinancial)
+                                }
+                            }.toString()
+                        }
+                    },
+                    onReadPeriodSnapshot = _credentials.value?.let { paired ->
+                        { periodKey ->
+                            val snap = api.fetchSnapshot(paired.serverUrl, paired.deviceToken, period = periodKey)
+                            val k = snap.kpis
+                            val d = snap.diagram
+                            org.json.JSONObject().apply {
+                                put("ok", true)
+                                put("periodKey", snap.activePeriodKey)
+                                put("periodLabel", snap.activePeriodLabel)
+                                put("asOfDate", snap.asOfDate)
+                                put("totalAssets", k.totalAssets)
+                                put("totalLiab", k.totalLiab)
+                                put("totalEquity", k.totalEquity)
+                                put("cashTotal", k.cashTotal)
+                                put("liquidNetFinancial", k.liquidNetFinancial)
+                                put("periodIncome", k.ytdIncome)
+                                put("periodExpense", k.ytdExpense)
+                                put("periodNetIncome", k.ytdNetIncome)
+                                put("periodOci", k.ytdOci)
+                                put("periodFcf", k.ytdFcf)
+                                put("cfo", d.cfo)
+                                put("cfi", d.cfi)
+                                put("cff", d.cff)
+                            }.toString()
+                        }
+                    },
                     onProgress = { reasoning, content, statusNote ->
                         _aiMessages.value = _aiMessages.value.map { m ->
                             if (m.id != assistantMsgId) m
@@ -1829,21 +1875,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (draft.committed || draft.frozenWarning != null) return
         viewModelScope.launch {
             try {
-                repo.saveEntryLocally(
-                    date = draft.date,
-                    type = draft.type,
-                    payee = draft.payee,
-                    memo = draft.memo,
-                    amount = draft.amount,
-                    category = draft.category,
-                    payAccount = draft.payAccount
-                )
-                updateAiDraft(msgId, draft.copy(committed = true))
-                _aiCelebrateNonce.value += 1
-                _banner.value = UiBanner("已确认入账并同步")
-                syncNow(silent = true)
+                when (draft.action) {
+                    "update" -> {
+                        val tid = draft.targetTxId.orEmpty()
+                        if (tid.isBlank() && draft.targetClientId.isNullOrBlank()) {
+                            throw IllegalStateException("缺少目标流水标识")
+                        }
+                        repo.updateSyncedTransaction(
+                            id = tid,
+                            clientId = draft.targetClientId,
+                            periodKey = creds.getSelectedPeriodKey(),
+                            date = draft.date,
+                            type = draft.type,
+                            payee = draft.payee,
+                            memo = draft.memo,
+                            amount = draft.amount,
+                            category = draft.category,
+                            payAccount = draft.payAccount
+                        )
+                        _lastSyncTime.value = creds.getLastSyncTime()
+                        updateAiDraft(msgId, draft.copy(committed = true))
+                        _aiCelebrateNonce.value += 1
+                        _banner.value = UiBanner("已修改流水并同步最新余额")
+                    }
+                    "delete" -> {
+                        val tid = draft.targetTxId.orEmpty()
+                        if (tid.isBlank() && draft.targetClientId.isNullOrBlank()) {
+                            throw IllegalStateException("缺少目标流水标识")
+                        }
+                        repo.deleteSyncedTransaction(
+                            id = tid,
+                            clientId = draft.targetClientId,
+                            periodKey = creds.getSelectedPeriodKey()
+                        )
+                        _lastSyncTime.value = creds.getLastSyncTime()
+                        updateAiDraft(msgId, draft.copy(committed = true))
+                        _aiCelebrateNonce.value += 1
+                        _banner.value = UiBanner("已作废该流水并同步最新余额")
+                    }
+                    "delete_pending" -> {
+                        val cid = draft.targetClientId.orEmpty()
+                        if (cid.isNotBlank()) repo.deleteUnsynced(cid)
+                        updateAiDraft(msgId, draft.copy(committed = true))
+                        _banner.value = UiBanner("已删除本地待同步草稿")
+                    }
+                    else -> {
+                        repo.saveEntryLocally(
+                            date = draft.date,
+                            type = draft.type,
+                            payee = draft.payee,
+                            memo = draft.memo,
+                            amount = draft.amount,
+                            category = draft.category,
+                            payAccount = draft.payAccount
+                        )
+                        updateAiDraft(msgId, draft.copy(committed = true))
+                        _aiCelebrateNonce.value += 1
+                        _banner.value = UiBanner("已确认入账并同步")
+                        syncNow(silent = true)
+                    }
+                }
             } catch (e: Exception) {
-                _banner.value = UiBanner("入账失败：${e.message}", isError = true)
+                val verb = when (draft.action) {
+                    "update" -> "修改"
+                    "delete", "delete_pending" -> "作废"
+                    else -> "入账"
+                }
+                _banner.value = UiBanner("${verb}失败：${e.message}", isError = true)
             }
         }
     }
@@ -1856,29 +1954,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (targets.isEmpty()) return
         viewModelScope.launch {
             var count = 0
+            var createdAny = false
+            var firstError: String? = null
             val committedIds = mutableSetOf<String>()
+            val periodKey = creds.getSelectedPeriodKey()
             for (d in targets) {
                 runCatching {
-                    repo.saveEntryLocally(
-                        date = d.date,
-                        type = d.type,
-                        payee = d.payee,
-                        memo = d.memo,
-                        amount = d.amount,
-                        category = d.category,
-                        payAccount = d.payAccount
-                    )
+                    when (d.action) {
+                        "update" -> {
+                            repo.updateSyncedTransaction(
+                                id = d.targetTxId.orEmpty(),
+                                clientId = d.targetClientId,
+                                periodKey = periodKey,
+                                date = d.date,
+                                type = d.type,
+                                payee = d.payee,
+                                memo = d.memo,
+                                amount = d.amount,
+                                category = d.category,
+                                payAccount = d.payAccount
+                            )
+                        }
+                        "delete" -> {
+                            repo.deleteSyncedTransaction(
+                                id = d.targetTxId.orEmpty(),
+                                clientId = d.targetClientId,
+                                periodKey = periodKey
+                            )
+                        }
+                        "delete_pending" -> {
+                            val cid = d.targetClientId.orEmpty()
+                            if (cid.isNotBlank()) repo.deleteUnsynced(cid)
+                        }
+                        else -> {
+                            repo.saveEntryLocally(
+                                date = d.date,
+                                type = d.type,
+                                payee = d.payee,
+                                memo = d.memo,
+                                amount = d.amount,
+                                category = d.category,
+                                payAccount = d.payAccount
+                            )
+                            createdAny = true
+                        }
+                    }
                     committedIds.add(d.id)
                     count++
+                }.onFailure { err ->
+                    if (firstError == null) firstError = err.message
                 }
             }
             if (committedIds.isNotEmpty()) {
+                _lastSyncTime.value = creds.getLastSyncTime()
                 mutateAiMessageAcrossTimeline(msgId) { m ->
                     m.copy(drafts = m.drafts.map { if (it.id in committedIds) it.copy(committed = true) else it })
                 }
                 _aiCelebrateNonce.value += 1
-                _banner.value = UiBanner("已批量入账 $count 笔并同步")
-                syncNow(silent = true)
+                val suffix = if (firstError != null) "（另有部分失败：$firstError）" else ""
+                _banner.value = UiBanner("已批量执行 $count 笔并同步$suffix", isError = firstError != null)
+                if (createdAny) syncNow(silent = true)
+            } else if (firstError != null) {
+                _banner.value = UiBanner("批量执行失败：$firstError", isError = true)
             }
         }
     }
@@ -2803,6 +2940,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onAskBigJingjing = null,
                 onReportToBigJingjing = null,
                 onReadPersonalMemo = { q, s -> readPersonalMemoForTool(paired, q, s) },
+                onReadPeriodSnapshot = { periodKey ->
+                    val snap = api.fetchSnapshot(paired.serverUrl, paired.deviceToken, period = periodKey)
+                    val k = snap.kpis
+                    org.json.JSONObject().apply {
+                        put("ok", true)
+                        put("periodKey", snap.activePeriodKey)
+                        put("periodLabel", snap.activePeriodLabel)
+                        put("asOfDate", snap.asOfDate)
+                        put("totalAssets", k.totalAssets)
+                        put("totalLiab", k.totalLiab)
+                        put("totalEquity", k.totalEquity)
+                        put("cashTotal", k.cashTotal)
+                        put("liquidNetFinancial", k.liquidNetFinancial)
+                    }.toString()
+                },
                 onProgress = { _, _, _ -> }
             )
             synchronized(littlePeerHistoryLock) {

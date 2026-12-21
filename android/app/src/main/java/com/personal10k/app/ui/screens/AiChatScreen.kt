@@ -1722,6 +1722,26 @@ private fun DraftGroupCard(
         onRendered(msgId, drafts.size, committedCount)
     }
 
+    val actionsSet = drafts.map { it.action }.toSet()
+    val groupTitle = when {
+        actionsSet == setOf("update") -> "待确认修改 · ${drafts.size} 笔"
+        actionsSet.all { it == "delete" || it == "delete_pending" } -> "待确认作废 · ${drafts.size} 笔"
+        actionsSet == setOf("create") -> "待确认入账 · ${drafts.size} 笔"
+        else -> "待确认变更 · ${drafts.size} 笔"
+    }
+    val doneSummary = when {
+        actionsSet == setOf("update") -> "已修改 $committedCount/${drafts.size}"
+        actionsSet.all { it == "delete" || it == "delete_pending" } -> "已作废 $committedCount/${drafts.size}"
+        actionsSet == setOf("create") -> "已入账 $committedCount/${drafts.size}"
+        else -> "已完成 $committedCount/${drafts.size}"
+    }
+    val batchCtaText = when {
+        actionsSet == setOf("update") -> "全部确认修改 ($pendingValidCount 笔)"
+        actionsSet.all { it == "delete" || it == "delete_pending" } -> "全部确认作废 ($pendingValidCount 笔)"
+        actionsSet == setOf("create") -> "全部确认入账 ($pendingValidCount 笔)"
+        else -> "全部确认执行 ($pendingValidCount 笔)"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1738,14 +1758,14 @@ private fun DraftGroupCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "待确认入账 · ${drafts.size} 笔",
+                text = groupTitle,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.ink2
             )
             if (committedCount > 0) {
                 Text(
-                    text = "已入账 $committedCount/${drafts.size}",
+                    text = doneSummary,
                     fontSize = 12.sp,
                     color = palette.positive,
                     fontWeight = FontWeight.Medium
@@ -1771,10 +1791,13 @@ private fun DraftGroupCard(
                 else -> "支出 · $catName · $payName"
             }
 
+            val isUpdate = d.action == "update"
+            val isDelete = d.action == "delete" || d.action == "delete_pending"
             val signedAmt = if (d.type == "expense") -abs(d.amount) else d.amount
-            val amtColor = when (d.type) {
-                "income", "reimburse_get" -> palette.positive
-                "expense" -> palette.ink
+            val amtColor = when {
+                isDelete -> palette.negative
+                d.type in setOf("income", "reimburse_get") -> palette.positive
+                d.type == "expense" -> palette.ink
                 else -> palette.accent
             }
             val title = listOf(d.payee, d.memo)
@@ -1806,15 +1829,43 @@ private fun DraftGroupCard(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Text(
-                            text = title,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.ink,
-                            lineHeight = 20.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isUpdate || isDelete) {
+                                val tagColor = if (isDelete) palette.negative else palette.warn
+                                Text(
+                                    text = if (isDelete) "作废" else "修改",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tagColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(tagColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                            Text(
+                                text = title,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.ink,
+                                lineHeight = 20.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (!d.beforeSummary.isNullOrBlank()) {
+                            Text(
+                                text = d.beforeSummary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isDelete) palette.negative else palette.warn,
+                                lineHeight = 17.sp
+                            )
+                        }
                         // Complete untruncated account flow (wraps cleanly, NEVER chops account names!)
                         Text(
                             text = flowSummary,
@@ -1860,7 +1911,16 @@ private fun DraftGroupCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.positive, modifier = Modifier.size(15.dp))
-                            Text("已入账", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = palette.positive)
+                            Text(
+                                text = when {
+                                    isUpdate -> "已修改"
+                                    isDelete -> "已作废"
+                                    else -> "已入账"
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.positive
+                            )
                         }
                     } else {
                         Row(
@@ -1876,29 +1936,45 @@ private fun DraftGroupCard(
                                     .clickable { onDismiss(d) }
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                             )
-                            Text(
-                                text = "编辑",
-                                fontSize = 12.5.sp,
-                                color = palette.ink2,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onEdit(d) }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                            )
+                            if (!isDelete) {
+                                Text(
+                                    text = "编辑",
+                                    fontSize = 12.5.sp,
+                                    color = palette.ink2,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onEdit(d) }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                )
+                            }
                             val canCommit = d.frozenWarning == null
+                            val ctaBg = when {
+                                !canCommit -> hairline
+                                isDelete -> palette.negative.copy(alpha = 0.14f)
+                                else -> palette.accentSoft
+                            }
+                            val ctaFg = when {
+                                !canCommit -> palette.ink3
+                                isDelete -> palette.negative
+                                else -> palette.accent
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (canCommit) palette.accentSoft else hairline)
+                                    .background(ctaBg)
                                     .clickable(enabled = canCommit) { onCommit(d) }
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                             ) {
                                 Text(
-                                    text = "入账",
+                                    text = when {
+                                        isUpdate -> "确认修改"
+                                        isDelete -> "确认作废"
+                                        else -> "入账"
+                                    },
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (canCommit) palette.accent else palette.ink3
+                                    color = ctaFg
                                 )
                             }
                         }
@@ -1929,9 +2005,11 @@ private fun DraftGroupCard(
                         .fillMaxWidth()
                         .height(42.dp),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (actionsSet.all { it == "delete" || it == "delete_pending" }) palette.negative else palette.accent
+                    )
                 ) {
-                    Text("全部确认入账 ($pendingValidCount 笔)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(batchCtaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

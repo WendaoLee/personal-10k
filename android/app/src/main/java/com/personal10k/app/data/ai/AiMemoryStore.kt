@@ -127,6 +127,10 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                     if (d.duplicateHint != null) put("duplicateHint", d.duplicateHint)
                     if (d.frozenWarning != null) put("frozenWarning", d.frozenWarning)
                     put("committed", d.committed)
+                    if (d.action != "create") put("action", d.action)
+                    if (d.targetTxId != null) put("targetTxId", d.targetTxId)
+                    if (d.targetClientId != null) put("targetClientId", d.targetClientId)
+                    if (d.beforeSummary != null) put("beforeSummary", d.beforeSummary)
                 })
             }
             return arr.toString()
@@ -151,7 +155,11 @@ class AiMemoryStore(private val dao: AiMemoryDao) {
                             memo = o.optString("memo"),
                             duplicateHint = o.optString("duplicateHint").takeIf { it.isNotBlank() && it != "null" },
                             frozenWarning = o.optString("frozenWarning").takeIf { it.isNotBlank() && it != "null" },
-                            committed = o.optBoolean("committed", false)
+                            committed = o.optBoolean("committed", false),
+                            action = o.optString("action").takeIf { it.isNotBlank() && it != "null" } ?: "create",
+                            targetTxId = o.optString("targetTxId").takeIf { it.isNotBlank() && it != "null" },
+                            targetClientId = o.optString("targetClientId").takeIf { it.isNotBlank() && it != "null" },
+                            beforeSummary = o.optString("beforeSummary").takeIf { it.isNotBlank() && it != "null" }
                         )
                     )
                 }

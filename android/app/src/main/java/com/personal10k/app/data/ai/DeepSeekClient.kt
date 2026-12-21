@@ -4,7 +4,9 @@ import com.personal10k.app.data.local.AccountCacheEntity
 import com.personal10k.app.data.local.PendingEntryEntity
 import com.personal10k.app.data.local.SyncedTxEntity
 import com.personal10k.app.data.remote.MobileSnapshotDto
+import com.personal10k.app.data.remote.MobileStatementRowDto
 import com.personal10k.app.data.security.AiConfig
+import com.personal10k.app.ui.screens.FinancialHealthAnalyzer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,7 +42,11 @@ data class AiDraftEntry(
     val memo: String,
     val duplicateHint: String? = null,
     val frozenWarning: String? = null,
-    val committed: Boolean = false
+    val committed: Boolean = false,
+    val action: String = "create", // "create" | "update" | "delete" | "delete_pending"
+    val targetTxId: String? = null,
+    val targetClientId: String? = null,
+    val beforeSummary: String? = null
 )
 
 data class DeepSeekBalanceCurrency(
@@ -445,6 +451,8 @@ class DeepSeekClient {
         onAskBigJingjing: (suspend (topic: String, question: String, context: String) -> String)? = null,
         onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)? = null,
         onReadPersonalMemo: (suspend (query: String, scope: String) -> String)? = null,
+        onSyncLedger: (suspend () -> String)? = null,
+        onReadPeriodSnapshot: (suspend (periodKey: String) -> String)? = null,
         onProgress: (reasoning: String, content: String, statusNote: String?) -> Unit
     ): AiChatResult = withContext(Dispatchers.IO) {
         if (config.apiKey.isBlank()) {
@@ -558,7 +566,9 @@ class DeepSeekClient {
         val toolsSchema = buildToolsSchema(
             includeWebTools = canWebSearch,
             includeBigJingjingTools = onAskBigJingjing != null,
-            includePersonalMemoTool = onReadPersonalMemo != null
+            includePersonalMemoTool = onReadPersonalMemo != null,
+            includeSyncTool = onSyncLedger != null,
+            includePeriodSnapshotTool = onReadPeriodSnapshot != null
         )
 
         val url = "${normalizeBase(config.baseUrl)}/chat/completions"
@@ -622,9 +632,12 @@ class DeepSeekClient {
                         if (qPreview.isNotEmpty()) "正在联网搜索「$qPreview」..." else "正在联网搜索..."
                     }
                     "read_url" -> "正在读取网页内容..."
-                    "get_financial_summary" -> "正在读取财报摘要..."
+                    "get_financial_summary" -> "正在读取财报总览..."
+                    "get_financial_statements" -> "正在查阅五张财报与健康体检..."
                     "get_account_balances" -> "正在核对账户余额..."
                     "search_transactions" -> "正在检索本地流水..."
+                    "read_period_snapshot" -> "正在查阅历史账期快照..."
+                    "sync_ledger_now" -> "正在同步最新账本..."
                     "memory_search" -> "正在检索记忆库..."
                     "memory_remember" -> "正在写入长期记忆..."
                     "wiki_list" -> "正在查看知识目录..."
@@ -637,6 +650,8 @@ class DeepSeekClient {
                     "get_personal_memo" -> "正在查阅个人备忘录..."
                     "read_chat_trace" -> "正在核查运行 Trace..."
                     "propose_entries" -> "正在生成入账预览..."
+                    "propose_tx_updates" -> "正在生成改账确认卡..."
+                    "propose_tx_deletes" -> "正在生成作废确认卡..."
                     else -> "正在处理..."
                 }
                 onProgress(allReasoning.toString(), roundContent, toolStatus)
@@ -657,6 +672,8 @@ class DeepSeekClient {
                     onAskBigJingjing = onAskBigJingjing,
                     onReportToBigJingjing = onReportToBigJingjing,
                     onReadPersonalMemo = onReadPersonalMemo,
+                    onSyncLedger = onSyncLedger,
+                    onReadPeriodSnapshot = onReadPeriodSnapshot,
                     outDrafts = proposedDrafts,
                     outRejectedDrafts = rejectedDrafts,
                     onProposedRawCount = { proposedRawCount += it },
@@ -1064,14 +1081,17 @@ $transcript
 7. 股票或保单市值重估(OCI) -> type="mtm_stock" 或 "mtm_ins", category填对应资产科目(如 Assets:Broker:Stocks 或 Assets:Invest:Insurance:WholeLife), payAccount=""。若用户报的是「最新总市值/最新现金价值」，直接把最新市值填在 targetMarketValue 字段（客户端自动用最新市值减当前账面余额算精确差额，绝不重复累加）；仅当用户明确说「今天涨/跌了多少」时填 amount 增量。
 
 工作原则：
-- 询问余额、消费统计、核对账单或查重时，先调用本地查询工具拿到真实数据再回答；凡涉及计算务必逐项验算，避免算错账。
+- 你拥有 App 内全部财务数据的完整阅读与改账权限：
+  1) 查整体财务状况、五张 10-K 报表（IS/CI/BS/NW/CF）、现金流勾稽、财务健康体检评分、账户明细或历史账期时，直接调用 get_financial_summary / get_financial_statements / get_account_balances / search_transactions / read_period_snapshot（如需拉取远端最新数据可先调用 sync_ledger_now），务必以真实工具返回数据为准并逐项验算。
+  2) 注意区分口径：`cashTotal`（现金储备/可用现金 = 银行活期 + 朝朝宝/货基 + 券商可取等）在用现金还信用卡后会立刻同步下降；而 `liquidNetFinancial`（净流动资金 = 现金 + 短期理财 + 股票 − 流动负债）在用现金还流动负债时一减一减相互抵消，不会变动。向用户解释时务必说清二者区别。
+  3) 新增记账调用 propose_entries；**修改已入账历史流水调用 propose_tx_updates**；**作废/删除已入账或待同步流水调用 propose_tx_deletes**。只要是未冻结账期内的流水，你都可以直接改账或作废（先调用 search_transactions 拿到目标的 txId / clientId，再直接提确认卡片给用户一键确认），**绝对不要把改已入账流水或作废流水推给大鲸鲸或阿霁**。
 - 你拥有本地+云端同步的四层长期记忆库（核心人格与经历记忆会每轮自动注入，相关历史事实与 Wiki 目录也会自动召回）。遇到需要深入翻查过往细节时，优先调用 memory_search / wiki_read / conversation_search / conversation_read。
 - 当用户纠正你的错误（如算错账、归错科目、漏算余额）、约定你的说话习惯或明确要求「记住这个」时，立刻在当轮调用 memory_remember 将教训或约定写入长期记忆，并真诚记住不重犯；若是长篇专题/规划结论，可调用 wiki_patch 沉淀到 Wiki。
 - 当工具列表中包含 web_search / read_url（联网搜索开启）且问题涉及实时行情、最新利率、税法政策、新闻资讯、商品价格或用户发来的链接时，务必先调用 web_search 或 read_url 查证后再作答，不要凭旧记忆猜测。
 - 你有一位在云端 24x7 运行的姐姐「大鲸鲸」，她负责统筹用户在电脑/飞书等其他终端的进展、维护跨端长期认知与云端定时提醒。当用户问起电脑/飞书进度、要设定云端定时提醒、想听听姐姐的看法或明确让你找大鲸鲸商量时，直接调用 ask_big_jingjing 与她对话；当你完成重要财务复盘、发现异常开支风险或用户让你把某件事同步给大鲸鲸时，调用 report_to_big_jingjing 向她汇报。
 - 当用户问起自己的个人备忘录、临时待办或项目待办清单时，可调用 get_personal_memo 直接查阅同步的个人备忘录。
-- 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，务必在首轮直接调用 propose_entries 工具提交结构化草稿（多笔账单全部逐笔提取）。严禁不调用工具而在纯文本里伪造「已提取草稿」「卡片已推送」等字样。
-- 调用 propose_entries 后，客户端会在你的回复下方自动渲染「待确认入账」卡片并回写渲染回执。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
+- 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，或明确要求修改/作废某几笔已入账流水，务必在当轮直接调用 propose_entries / propose_tx_updates / propose_tx_deletes 提交结构化确认卡片（多笔全部逐笔提取）。严禁不调用工具而在纯文本里伪造「已提取草稿」「卡片已推送」「已修改」等字样。
+- 调用 propose_entries / propose_tx_updates / propose_tx_deletes 后，客户端会在你的回复下方自动渲染「待确认」卡片并回写渲染回执。禁止在正文中再用大段 Markdown 表格重复罗列同样明细，只需用 1-2 句简洁自然的话说明已整理好的要点即可。
 - 你拥有只读自查工具 read_chat_trace：当用户反馈「卡片没出来」「工具好像没调」或你需要核查自己前几轮真实的工具调用链、草稿校验过滤原因与客户端卡片实际渲染回执时，直接调用 read_chat_trace 拿真实证据，不要凭记忆或纯文本猜测。
 - 面向用户的正文回复一律使用中文交易类型（支出、收入、转账、还债等）和中文账户名，严禁直接露出 transfer、expense、Assets:... 等内部英文代码。
 - 金额一律用数字（除 mtm_stock/mtm_ins 外均为正数）；未写年份时按当前年份推断。
@@ -1088,7 +1108,9 @@ $staticAccounts$memBlock$carryBlock
     private fun buildToolsSchema(
         includeWebTools: Boolean,
         includeBigJingjingTools: Boolean = false,
-        includePersonalMemoTool: Boolean = false
+        includePersonalMemoTool: Boolean = false,
+        includeSyncTool: Boolean = false,
+        includePeriodSnapshotTool: Boolean = false
     ): JSONArray = JSONArray().apply {
         if (includeWebTools) {
             put(toolDef(
@@ -1124,32 +1146,66 @@ $staticAccounts$memBlock$carryBlock
         }
         put(toolDef(
             name = "get_financial_summary",
-            desc = "获取用户当前账本的核心财务摘要（总资产、总负债、净资产、流动净钱、本月/本期收支与冻结截止日）",
+            desc = "获取 App 本地存储的完整财务总览：全部 25 项 KPI（总资产、流动/非流动资产、现金储备 cashTotal、活期 cashLiquid、货基/朝朝宝 cashEquiv、应收款、股票市值、保单、养老金、总负债/流动负债、净资产、净流动资金 liquidNetFinancial、负债率、流动比率、本月与本期收支/OCI/自由现金流）、五表勾稽流量（CFO/CFI/CFF/期初期末现金与权益）、账本平账校验与可用历史账期列表",
             props = JSONObject(),
             required = emptyList()
         ))
         put(toolDef(
+            name = "get_financial_statements",
+            desc = "完整读取 App 中存储的五张 Form 10-K 财务报表（IS 利润表、CI 综合收益表、BS 资产负债表、NW 权益变动表、CF 现金流量表）逐行科目数据，以及静态财务健康体检评分、各项指标等级、资产配置结构与风险提醒",
+            props = JSONObject().apply {
+                put("statement", JSONObject().apply {
+                    put("type", "string")
+                    put("enum", JSONArray(listOf("ALL", "IS", "CI", "BS", "NW", "CF", "HEALTH")))
+                    put("description", "可选：指定读取哪张表或 HEALTH 财务健康报告，默认 ALL（返回全部五张表 + 财务健康体检）")
+                })
+            },
+            required = emptyList()
+        ))
+        put(toolDef(
             name = "get_account_balances",
-            desc = "查询用户各资产、负债科目的当前实时余额",
+            desc = "查询 App 内全部账户（资产、负债、权益、收入、支出）的实时余额与报表行分类（如 A_CASH/A_MMF/L_CC/L_SHORT_DEBT）",
             props = JSONObject().apply {
                 put("root", JSONObject().apply {
                     put("type", "string")
-                    put("description", "可选过滤大类：Assets / Liabilities / ALL")
+                    put("description", "可选过滤大类：Assets / Liabilities / Equity / Income / Expenses / ALL（默认 ALL）")
+                })
+                put("includeZero", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "是否包含零余额科目（默认 false；设为 true 可查看完整科目表）")
                 })
             },
             required = emptyList()
         ))
         put(toolDef(
             name = "search_transactions",
-            desc = "检索用户近期已同步和待同步流水，用于对账、统计分类支出或查重",
+            desc = "检索 App 内全部已同步流水和待同步/被拒本地草稿，返回精确 txId、clientId、交易类型、借贷双边科目代码及可编辑/可删除状态（修改或作废历史流水前必先调用本工具获取 txId）",
             props = JSONObject().apply {
                 put("query", JSONObject().apply { put("type", "string"); put("description", "商户、备注或科目关键词") })
                 put("startDate", JSONObject().apply { put("type", "string"); put("description", "起始日期 YYYY-MM-DD") })
                 put("endDate", JSONObject().apply { put("type", "string"); put("description", "截止日期 YYYY-MM-DD") })
-                put("limit", JSONObject().apply { put("type", "integer"); put("description", "最多返回条数，默认 30") })
+                put("limit", JSONObject().apply { put("type", "integer"); put("description", "最多返回条数（1~150，默认 40）") })
             },
             required = emptyList()
         ))
+        if (includePeriodSnapshotTool) {
+            put(toolDef(
+                name = "read_period_snapshot",
+                desc = "读取指定历史账期（如某已冻结账期 periodKey，从 get_financial_summary 的 periods 列表获取）的完整财报 KPI 与五表勾稽数据，不影响当前界面展示",
+                props = JSONObject().apply {
+                    put("periodKey", JSONObject().apply { put("type", "string"); put("description", "账期 key（如 LIVE 或具体历史账期 key）") })
+                },
+                required = listOf("periodKey")
+            ))
+        }
+        if (includeSyncTool) {
+            put(toolDef(
+                name = "sync_ledger_now",
+                desc = "立即触发一次手机端与线上账本服务器的双向同步，拉取最新快照与账户余额（当用户刚在别处改过账或怀疑数据有延迟时调用）",
+                props = JSONObject(),
+                required = emptyList()
+            ))
+        }
         put(toolDef(
             name = "memory_search",
             desc = "统一检索鲸鲸的本地长期记忆库，同时返回匹配的专题 Wiki、历史对话摘要（summaries）与原子经历/教训（facts）",
@@ -1325,6 +1381,54 @@ $staticAccounts$memBlock$carryBlock
             },
             required = listOf("entries")
         ))
+        put(toolDef(
+            name = "propose_tx_updates",
+            desc = "提交 1 笔或多笔「修改已入账历史流水」的确认卡片（支持改付款账户、分类科目、金额、日期、商户或备注；未传字段自动沿用原流水值），用户点确认后直接更新线上账本并刷新报表。调用前请先用 search_transactions 获取准确 txId。",
+            props = JSONObject().apply {
+                put("updates", JSONObject().apply {
+                    put("type", "array")
+                    put("items", JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply {
+                            put("txId", JSONObject().apply { put("type", "string"); put("description", "来自 search_transactions 的目标流水 txId") })
+                            put("clientId", JSONObject().apply { put("type", "string"); put("description", "可选：目标流水 clientId（辅助精确定位）") })
+                            put("date", JSONObject().apply { put("type", "string"); put("description", "可选：修改后的日期 YYYY-MM-DD") })
+                            put("type", JSONObject().apply {
+                                put("type", "string")
+                                put("enum", JSONArray(listOf("expense", "income", "transfer", "debt_repay", "reimburse_pay", "reimburse_get", "mtm_stock", "mtm_ins")))
+                                put("description", "可选：修改后的交易类型，留空沿用原类型")
+                            })
+                            put("amount", JSONObject().apply { put("type", "number"); put("description", "可选：修改后的金额，留空沿用原金额") })
+                            put("category", JSONObject().apply { put("type", "string"); put("description", "可选：修改后的支出/收入/目标科目代码，留空沿用原科目") })
+                            put("payAccount", JSONObject().apply { put("type", "string"); put("description", "可选：修改后的付款/收款资金账户代码（如 Assets:Cash:CMB:ZhaoZhaoBao / Liabilities:CreditCard:CMB），留空沿用原账户") })
+                            put("payee", JSONObject().apply { put("type", "string"); put("description", "可选：修改后的商户名，留空沿用原商户") })
+                            put("memo", JSONObject().apply { put("type", "string"); put("description", "可选：修改后的备注，留空沿用原备注") })
+                            put("reason", JSONObject().apply { put("type", "string"); put("description", "可选：一句话修改原因，展示在确认卡上") })
+                        })
+                        put("required", JSONArray(listOf("txId")))
+                    })
+                })
+            },
+            required = listOf("updates")
+        ))
+        put(toolDef(
+            name = "propose_tx_deletes",
+            desc = "提交 1 笔或多笔「作废/删除流水」的确认卡片（支持作废未冻结的已入账流水，或清理本地待同步/被拒草稿），用户一键确认后直接执行并同步最新余额。调用前请先用 search_transactions 获取 txId 或 clientId。",
+            props = JSONObject().apply {
+                put("deletes", JSONObject().apply {
+                    put("type", "array")
+                    put("items", JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply {
+                            put("txId", JSONObject().apply { put("type", "string"); put("description", "已入账目标流水的 txId") })
+                            put("clientId", JSONObject().apply { put("type", "string"); put("description", "目标流水的 clientId（已入账可选，待同步本地草稿必填）") })
+                            put("reason", JSONObject().apply { put("type", "string"); put("description", "简短作废原因（如：重复记账，实际走美团月付）") })
+                        })
+                    })
+                })
+            },
+            required = listOf("deletes")
+        ))
     }
 
     private fun toolDef(name: String, desc: String, props: JSONObject, required: List<String>): JSONObject {
@@ -1357,6 +1461,8 @@ $staticAccounts$memBlock$carryBlock
         onAskBigJingjing: (suspend (topic: String, question: String, context: String) -> String)?,
         onReportToBigJingjing: (suspend (topic: String, summary: String, decisions: List<String>, openItems: List<String>) -> String)?,
         onReadPersonalMemo: (suspend (query: String, scope: String) -> String)?,
+        onSyncLedger: (suspend () -> String)?,
+        onReadPeriodSnapshot: (suspend (periodKey: String) -> String)?,
         outDrafts: MutableList<AiDraftEntry>,
         outRejectedDrafts: MutableList<AiRejectedDraft>,
         onProposedRawCount: (Int) -> Unit,
@@ -1379,16 +1485,44 @@ $staticAccounts$memBlock$carryBlock
             "get_financial_summary" -> {
                 if (snapshot == null) return """{"error":"暂无本地财报快照，请先下拉刷新同步"}"""
                 val k = snapshot.kpis
+                val d = snapshot.diagram
+                val periodsArr = JSONArray()
+                for (p in snapshot.periods) {
+                    periodsArr.put(JSONObject().apply {
+                        put("key", p.key)
+                        put("label", p.label)
+                        put("startDate", p.startDate)
+                        put("endDate", p.endDate)
+                        put("kind", p.kind)
+                        put("locked", p.locked)
+                    })
+                }
                 JSONObject().apply {
+                    put("activePeriodKey", snapshot.activePeriodKey)
                     put("activePeriod", snapshot.activePeriodLabel)
+                    put("openingDate", snapshot.openingDate)
                     put("asOfDate", snapshot.asOfDate)
+                    put("serverTime", snapshot.serverTime)
                     put("closedThrough", snapshot.closedThrough ?: JSONObject.NULL)
+                    put("valid", snapshot.valid)
+                    put("maxDiff", snapshot.maxDiff)
                     put("totalAssets", k.totalAssets)
+                    put("currAssets", k.currAssets)
+                    put("nonCurrAssets", k.nonCurrAssets)
                     put("totalLiab", k.totalLiab)
+                    put("currLiab", k.currLiab)
+                    put("nonCurrLiab", k.nonCurrLiab)
                     put("totalEquity", k.totalEquity)
                     put("cashTotal", k.cashTotal)
+                    put("cashLiquid", k.cashLiquid)
+                    put("cashEquiv", k.cashEquiv)
+                    put("receivables", k.receivables)
+                    put("equityFmv", k.equityFmv)
+                    put("insurance", k.insurance)
+                    put("retirement", k.retirement)
                     put("liquidNetFinancial", k.liquidNetFinancial)
                     put("debtRatio", k.debtRatio)
+                    put("currentRatio", k.currentRatio ?: JSONObject.NULL)
                     put("mtdIncome", k.mtdIncome)
                     put("mtdExpense", k.mtdExpense)
                     put("mtdNetIncome", k.mtdNetIncome)
@@ -1396,30 +1530,112 @@ $staticAccounts$memBlock$carryBlock
                     put("periodExpense", k.ytdExpense)
                     put("periodNetIncome", k.ytdNetIncome)
                     put("periodOci", k.ytdOci)
+                    put("periodFcf", k.ytdFcf)
                     put("txCount", snapshot.txCount)
+                    put("unsyncedCount", unsynced.size)
+                    put("diagram", JSONObject().apply {
+                        put("begEquity", d.begEquity)
+                        put("endEquity", d.endEquity)
+                        put("begCash", d.begCash)
+                        put("endCash", d.endCash)
+                        put("opRev", d.opRev)
+                        put("finRev", d.finRev)
+                        put("totalOutflow", d.totalOutflow)
+                        put("netIncome", d.netIncome)
+                        put("ociMtm", d.ociMtm)
+                        put("compIncome", d.compIncome)
+                        put("cfo", d.cfo)
+                        put("cfi", d.cfi)
+                        put("cff", d.cff)
+                        put("fcf", d.fcf)
+                    })
+                    put("periods", periodsArr)
                 }.toString()
             }
+            "get_financial_statements" -> {
+                if (snapshot == null) return """{"error":"暂无本地财报快照，请先下拉刷新同步"}"""
+                val target = args.optString("statement", "ALL").trim().uppercase().ifBlank { "ALL" }
+                fun rowsToJson(rows: List<MobileStatementRowDto>): JSONArray {
+                    val arr = JSONArray()
+                    for (r in rows) {
+                        arr.put(JSONObject().apply {
+                            put("label", r.labelStd)
+                            if (r.labelPlain.isNotBlank() && r.labelPlain != r.labelStd) put("plain", r.labelPlain)
+                            put("kind", r.kind)
+                            if (r.value != null) put("value", r.value)
+                        })
+                    }
+                    return arr
+                }
+                val out = JSONObject().apply {
+                    put("activePeriod", snapshot.activePeriodLabel)
+                    put("asOfDate", snapshot.asOfDate)
+                }
+                val st = snapshot.statements
+                val stObj = JSONObject()
+                if (target == "ALL" || target == "IS") stObj.put("IS", rowsToJson(st.IS))
+                if (target == "ALL" || target == "CI") stObj.put("CI", rowsToJson(st.CI))
+                if (target == "ALL" || target == "BS") stObj.put("BS", rowsToJson(st.BS))
+                if (target == "ALL" || target == "NW") stObj.put("NW", rowsToJson(st.NW))
+                if (target == "ALL" || target == "CF") stObj.put("CF", rowsToJson(st.CF))
+                if (stObj.length() > 0) out.put("statements", stObj)
+
+                if (target == "ALL" || target == "HEALTH") {
+                    val health = FinancialHealthAnalyzer.analyze(snapshot, plainTerm = false)
+                    out.put("health", JSONObject().apply {
+                        put("score", health.score)
+                        put("grade", health.grade)
+                        put("level", health.level.name)
+                        val mArr = JSONArray()
+                        for (m in health.metrics) {
+                            mArr.put(JSONObject().apply {
+                                put("title", m.title)
+                                put("value", m.valueText)
+                                put("badge", m.badge)
+                                put("level", m.level.name)
+                            })
+                        }
+                        put("metrics", mArr)
+                        val aArr = JSONArray()
+                        for (a in health.allocations) {
+                            aArr.put(JSONObject().apply {
+                                put("label", a.label)
+                                put("amount", a.amount)
+                                put("pct", Math.round(a.pct * 1000.0) / 10.0)
+                            })
+                        }
+                        put("allocations", aArr)
+                        put("alerts", JSONArray(health.alerts))
+                    })
+                }
+                out.toString()
+            }
             "get_account_balances" -> {
-                val rootFilter = args.optString("root", "ALL")
+                val rootFilter = args.optString("root", "ALL").trim().ifBlank { "ALL" }
+                val includeZero = args.optBoolean("includeZero", false)
                 val arr = JSONArray()
                 accounts
                     .filter { rootFilter.equals("ALL", ignoreCase = true) || it.root.equals(rootFilter, ignoreCase = true) }
-                    .filter { abs(it.balance) >= 0.01 || it.root in setOf("Assets", "Liabilities") }
+                    .filter { includeZero || abs(it.balance) >= 0.01 || it.root in setOf("Assets", "Liabilities") }
                     .forEach { a ->
                         arr.put(JSONObject().apply {
                             put("account", a.account)
                             put("name", a.name)
                             put("root", a.root)
+                            put("row", a.row)
                             put("balance", a.balance)
                         })
                     }
-                JSONObject().put("accounts", arr).toString()
+                JSONObject().apply {
+                    put("count", arr.length())
+                    put("accounts", arr)
+                }.toString()
             }
             "search_transactions" -> {
                 val q = args.optString("query").trim().lowercase()
                 val start = args.optString("startDate").trim()
                 val end = args.optString("endDate").trim()
-                val limit = args.optInt("limit", 30).coerceIn(1, 60)
+                val limit = args.optInt("limit", 40).coerceIn(1, 150)
 
                 val matched = syncedTxs.filter { tx ->
                     val okQ = q.isEmpty() ||
@@ -1428,7 +1644,9 @@ $staticAccounts$memBlock$carryBlock
                         tx.primaryName.lowercase().contains(q) ||
                         tx.counterName.lowercase().contains(q) ||
                         tx.primaryAccount.lowercase().contains(q) ||
-                        tx.counterAccount.lowercase().contains(q)
+                        tx.counterAccount.lowercase().contains(q) ||
+                        tx.id.lowercase().contains(q) ||
+                        (tx.clientId?.lowercase()?.contains(q) == true)
                     val okStart = start.isEmpty() || tx.date >= start
                     val okEnd = end.isEmpty() || tx.date <= end
                     okQ && okStart && okEnd
@@ -1439,22 +1657,68 @@ $staticAccounts$memBlock$carryBlock
                 for (tx in matched) {
                     sumAmt += abs(tx.amount)
                     arr.put(JSONObject().apply {
+                        put("txId", tx.id)
+                        if (!tx.clientId.isNullOrBlank()) put("clientId", tx.clientId)
                         put("date", tx.date)
                         put("direction", tx.direction)
+                        put("txType", tx.txType)
                         put("amount", tx.amount)
                         put("payee", tx.payee)
                         put("narration", tx.narration)
+                        put("primaryAccount", tx.primaryAccount)
                         put("primary", tx.primaryName)
+                        put("counterAccount", tx.counterAccount)
                         put("counter", tx.counterName)
                         put("locked", tx.locked)
+                        put("editable", tx.editable)
+                        put("deletable", tx.deletable)
                     })
+                }
+                val unsyncedArr = JSONArray()
+                for (u in unsynced) {
+                    val okQ = q.isEmpty() ||
+                        u.payee.lowercase().contains(q) ||
+                        u.memo.lowercase().contains(q) ||
+                        u.category.lowercase().contains(q) ||
+                        u.payAccount.lowercase().contains(q)
+                    val okStart = start.isEmpty() || u.date >= start
+                    val okEnd = end.isEmpty() || u.date <= end
+                    if (okQ && okStart && okEnd) {
+                        unsyncedArr.put(JSONObject().apply {
+                            put("clientId", u.clientId)
+                            put("date", u.date)
+                            put("type", u.type)
+                            put("amount", u.amount)
+                            put("payee", u.payee)
+                            put("memo", u.memo)
+                            put("category", u.category)
+                            put("payAccount", u.payAccount)
+                            put("status", u.status)
+                            if (!u.errorMessage.isNullOrBlank()) put("error", u.errorMessage)
+                        })
+                    }
                 }
                 JSONObject().apply {
                     put("count", matched.size)
+                    put("totalSyncedCached", syncedTxs.size)
                     put("totalAmount", Math.round(sumAmt * 100.0) / 100.0)
                     put("unsyncedCount", unsynced.size)
                     put("transactions", arr)
+                    if (unsyncedArr.length() > 0) put("unsyncedEntries", unsyncedArr)
                 }.toString()
+            }
+            "read_period_snapshot" -> {
+                val reader = onReadPeriodSnapshot ?: return """{"error":"当前未绑定账本服务器"}"""
+                val key = args.optString("periodKey").trim().ifBlank { "LIVE" }
+                runCatching { reader(key) }.getOrElse { err ->
+                    JSONObject().put("ok", false).put("error", err.message ?: "读取账期快照失败").toString()
+                }
+            }
+            "sync_ledger_now" -> {
+                val syncer = onSyncLedger ?: return """{"error":"当前未绑定账本服务器"}"""
+                runCatching { syncer() }.getOrElse { err ->
+                    JSONObject().put("ok", false).put("error", err.message ?: "同步账本失败").toString()
+                }
             }
             "memory_search" -> {
                 if (memoryStore == null) return """{"summaries":[],"facts":[]}"""
@@ -1678,6 +1942,68 @@ $staticAccounts$memBlock$carryBlock
                             added.isEmpty() -> "提交的 ${arr.length()} 条草稿全部未通过校验（详见 rejectedReasons），客户端不会渲染卡片，请修正参数后重试或如实说明。"
                             roundRejected.isNotEmpty() -> "已接收 ${added.size}/${arr.length()} 条待确认草稿，另有 ${roundRejected.size} 条被过滤（见 rejectedReasons），请简洁回复并核对。"
                             else -> "已接收 ${added.size} 条待确认草稿等待客户端渲染，请简洁回复用户并提醒核对。"
+                        }
+                    )
+                }.toString()
+            }
+            "propose_tx_updates" -> {
+                val arr = args.optJSONArray("updates") ?: JSONArray()
+                onProposedRawCount(arr.length())
+                val roundRejected = mutableListOf<AiRejectedDraft>()
+                val added = parseAndValidateUpdateDrafts(arr, snapshot, accounts, syncedTxs, roundRejected)
+                outDrafts.addAll(added)
+                outRejectedDrafts.addAll(roundRejected)
+                val rejArr = JSONArray()
+                for (r in roundRejected) {
+                    rejArr.put(JSONObject().apply {
+                        put("index", r.index)
+                        put("reason", r.reason)
+                    })
+                }
+                JSONObject().apply {
+                    put("ok", added.isNotEmpty())
+                    put("submittedCount", arr.length())
+                    put("acceptedCount", added.size)
+                    put("rejectedCount", roundRejected.size)
+                    if (roundRejected.isNotEmpty()) put("rejectedReasons", rejArr)
+                    put(
+                        "message",
+                        when {
+                            arr.length() == 0 -> "updates 数组为空，未生成改账确认卡。"
+                            added.isEmpty() -> "提交的 ${arr.length()} 条改账请求均未通过校验（详见 rejectedReasons），请先调用 search_transactions 核对 txId 和账户代码。"
+                            roundRejected.isNotEmpty() -> "已生成 ${added.size}/${arr.length()} 条改账确认卡，另有 ${roundRejected.size} 条未通过（见 rejectedReasons），请简洁回复提醒用户确认。"
+                            else -> "已生成 ${added.size} 条改账确认卡等待用户一键确认，请简洁说明变更要点。"
+                        }
+                    )
+                }.toString()
+            }
+            "propose_tx_deletes" -> {
+                val arr = args.optJSONArray("deletes") ?: JSONArray()
+                onProposedRawCount(arr.length())
+                val roundRejected = mutableListOf<AiRejectedDraft>()
+                val added = parseAndValidateDeleteDrafts(arr, snapshot, accounts, syncedTxs, unsynced, roundRejected)
+                outDrafts.addAll(added)
+                outRejectedDrafts.addAll(roundRejected)
+                val rejArr = JSONArray()
+                for (r in roundRejected) {
+                    rejArr.put(JSONObject().apply {
+                        put("index", r.index)
+                        put("reason", r.reason)
+                    })
+                }
+                JSONObject().apply {
+                    put("ok", added.isNotEmpty())
+                    put("submittedCount", arr.length())
+                    put("acceptedCount", added.size)
+                    put("rejectedCount", roundRejected.size)
+                    if (roundRejected.isNotEmpty()) put("rejectedReasons", rejArr)
+                    put(
+                        "message",
+                        when {
+                            arr.length() == 0 -> "deletes 数组为空，未生成作废确认卡。"
+                            added.isEmpty() -> "提交的 ${arr.length()} 条作废请求均未通过校验（详见 rejectedReasons），请先调用 search_transactions 核对 txId。"
+                            roundRejected.isNotEmpty() -> "已生成 ${added.size}/${arr.length()} 条作废确认卡，另有 ${roundRejected.size} 条未通过（见 rejectedReasons），请简洁说明。"
+                            else -> "已生成 ${added.size} 条作废确认卡等待用户一键确认，请简洁说明。"
                         }
                     )
                 }.toString()
@@ -1965,6 +2291,215 @@ $staticAccounts$memBlock$carryBlock
                     frozenWarning = frozenWarn
                 )
             )
+        }
+        return out
+    }
+
+    private fun parseAndValidateUpdateDrafts(
+        arr: JSONArray,
+        snapshot: MobileSnapshotDto?,
+        accounts: List<AccountCacheEntity>,
+        syncedTxs: List<SyncedTxEntity>,
+        outRejected: MutableList<AiRejectedDraft>
+    ): List<AiDraftEntry> {
+        val validAccs = accounts.map { it.account }.toSet()
+        val accNameByCode = accounts.associate { it.account to it.name }
+        val closedThrough = snapshot?.closedThrough
+        val out = mutableListOf<AiDraftEntry>()
+
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i)
+            if (o == null) {
+                outRejected.add(AiRejectedDraft(i, "条目不是有效的 JSON 对象", arr.opt(i)?.toString()?.take(120).orEmpty()))
+                continue
+            }
+            val rawTxId = o.optString("txId").trim()
+            val rawClientId = o.optString("clientId").trim()
+            val target = syncedTxs.firstOrNull { tx ->
+                (rawTxId.isNotBlank() && tx.id == rawTxId) ||
+                    (rawClientId.isNotBlank() && tx.clientId == rawClientId) ||
+                    (rawTxId.isNotBlank() && tx.clientId == rawTxId)
+            }
+            if (target == null) {
+                outRejected.add(AiRejectedDraft(i, "未在本地已同步流水中找到目标交易 (txId=$rawTxId, clientId=$rawClientId)", o.toString().take(160)))
+                continue
+            }
+            if (!target.editable) {
+                val reason = if (target.locked) "目标流水在已冻结账期内，无法修改" else "目标流水为期初/多行分录，不支持直接结构化修改"
+                outRejected.add(AiRejectedDraft(i, reason, "${target.date} ${target.payee} ¥${target.amount}"))
+                continue
+            }
+
+            // Mirror LedgerScreen.buildEditTargetFromSynced exact field mapping
+            val origType = target.txType.ifBlank { target.direction }
+            val origCat = when (origType) {
+                "reimburse_pay", "reimburse_get" -> ""
+                else -> target.primaryAccount
+            }
+            val origPay = when (origType) {
+                "reimburse_get" -> target.primaryAccount
+                "mtm_stock", "mtm_ins" -> ""
+                else -> target.counterAccount
+            }
+            val origAmt = if (origType in setOf("mtm_stock", "mtm_ins")) target.amount else abs(target.amount)
+
+            val rawDate = o.optString("date").trim()
+            val newDate = if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(rawDate)) rawDate else target.date
+            val newType = o.optString("type").trim().ifBlank { origType }
+            val newCatRaw = o.optString("category").trim().ifBlank { origCat }
+            val newPayRaw = o.optString("payAccount").trim().ifBlank { origPay }
+            if (validAccs.isNotEmpty()) {
+                if (newCatRaw.isNotBlank() && newCatRaw !in validAccs) {
+                    outRejected.add(AiRejectedDraft(i, "无效的目标科目代码: $newCatRaw", o.toString().take(160)))
+                    continue
+                }
+                if (newPayRaw.isNotBlank() && newPayRaw !in validAccs) {
+                    outRejected.add(AiRejectedDraft(i, "无效的资金/信用账户代码: $newPayRaw", o.toString().take(160)))
+                    continue
+                }
+            }
+            val newAmtRaw = if (o.has("amount") && !o.isNull("amount")) o.optDouble("amount", origAmt) else origAmt
+            if (newAmtRaw.isNaN() || abs(newAmtRaw) < 0.01) {
+                outRejected.add(AiRejectedDraft(i, "修改后的金额无效", o.toString().take(160)))
+                continue
+            }
+            val newAmt = if (newType in setOf("mtm_stock", "mtm_ins")) newAmtRaw else abs(newAmtRaw)
+            val newPayee = o.optString("payee").trim().ifBlank { target.payee }
+            val newMemo = o.optString("memo").trim().ifBlank { target.narration }
+            val reasonNote = o.optString("reason").trim()
+
+            val diffs = mutableListOf<String>()
+            if (newPayRaw != origPay) {
+                val fromName = accNameByCode[origPay] ?: origPay.substringAfterLast(':')
+                val toName = accNameByCode[newPayRaw] ?: newPayRaw.substringAfterLast(':')
+                diffs.add("付款：$fromName → $toName")
+            }
+            if (newCatRaw != origCat && newCatRaw.isNotBlank()) {
+                val fromName = accNameByCode[origCat] ?: origCat.substringAfterLast(':')
+                val toName = accNameByCode[newCatRaw] ?: newCatRaw.substringAfterLast(':')
+                diffs.add("科目：$fromName → $toName")
+            }
+            if (abs(newAmt - origAmt) >= 0.01) {
+                diffs.add("金额：¥${String.format(Locale.US, "%.2f", origAmt)} → ¥${String.format(Locale.US, "%.2f", newAmt)}")
+            }
+            if (newDate != target.date) diffs.add("日期：${target.date} → $newDate")
+            if (newType != origType) diffs.add("类型变更")
+            if (diffs.isEmpty() && reasonNote.isNotBlank()) diffs.add(reasonNote)
+            val beforeSummary = diffs.joinToString(" · ").ifBlank { "修改原已入账记录" }
+
+            val frozenWarn = when {
+                target.locked -> "原流水在已冻结账期内，无法修改"
+                !closedThrough.isNullOrBlank() && newDate <= closedThrough -> "修改后的日期在已冻结账期内（截止 $closedThrough）"
+                else -> null
+            }
+
+            out.add(
+                AiDraftEntry(
+                    date = newDate,
+                    type = newType,
+                    amount = Math.round(newAmt * 100.0) / 100.0,
+                    category = newCatRaw,
+                    payAccount = newPayRaw,
+                    payee = newPayee,
+                    memo = newMemo,
+                    frozenWarning = frozenWarn,
+                    action = "update",
+                    targetTxId = target.id,
+                    targetClientId = target.clientId,
+                    beforeSummary = beforeSummary
+                )
+            )
+        }
+        return out
+    }
+
+    private fun parseAndValidateDeleteDrafts(
+        arr: JSONArray,
+        snapshot: MobileSnapshotDto?,
+        accounts: List<AccountCacheEntity>,
+        syncedTxs: List<SyncedTxEntity>,
+        unsynced: List<PendingEntryEntity>,
+        outRejected: MutableList<AiRejectedDraft>
+    ): List<AiDraftEntry> {
+        val accNameByCode = accounts.associate { it.account to it.name }
+        val out = mutableListOf<AiDraftEntry>()
+
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i)
+            if (o == null) {
+                outRejected.add(AiRejectedDraft(i, "条目不是有效的 JSON 对象", arr.opt(i)?.toString()?.take(120).orEmpty()))
+                continue
+            }
+            val rawTxId = o.optString("txId").trim()
+            val rawClientId = o.optString("clientId").trim()
+            val reasonNote = o.optString("reason").trim()
+
+            val targetSynced = syncedTxs.firstOrNull { tx ->
+                (rawTxId.isNotBlank() && tx.id == rawTxId) ||
+                    (rawClientId.isNotBlank() && tx.clientId == rawClientId) ||
+                    (rawTxId.isNotBlank() && tx.clientId == rawTxId)
+            }
+            if (targetSynced != null) {
+                if (!targetSynced.deletable) {
+                    val reason = if (targetSynced.locked) "该流水在已冻结账期内，无法作废" else "期初建账记录不可删除"
+                    outRejected.add(AiRejectedDraft(i, reason, "${targetSynced.date} ${targetSynced.payee} ¥${targetSynced.amount}"))
+                    continue
+                }
+                val origType = targetSynced.txType.ifBlank { targetSynced.direction }
+                val origCat = when (origType) {
+                    "reimburse_pay", "reimburse_get" -> ""
+                    else -> targetSynced.primaryAccount
+                }
+                val origPay = when (origType) {
+                    "reimburse_get" -> targetSynced.primaryAccount
+                    "mtm_stock", "mtm_ins" -> ""
+                    else -> targetSynced.counterAccount
+                }
+                val payName = accNameByCode[origPay] ?: targetSynced.counterName
+                val summary = reasonNote.ifBlank { "作废已入账记录 · $payName" }
+                out.add(
+                    AiDraftEntry(
+                        date = targetSynced.date,
+                        type = origType,
+                        amount = abs(targetSynced.amount),
+                        category = origCat,
+                        payAccount = origPay,
+                        payee = targetSynced.payee,
+                        memo = targetSynced.narration,
+                        frozenWarning = if (targetSynced.locked) "该流水在已冻结账期内，无法作废" else null,
+                        action = "delete",
+                        targetTxId = targetSynced.id,
+                        targetClientId = targetSynced.clientId,
+                        beforeSummary = summary
+                    )
+                )
+                continue
+            }
+
+            val targetPending = unsynced.firstOrNull { u ->
+                (rawClientId.isNotBlank() && u.clientId == rawClientId) ||
+                    (rawTxId.isNotBlank() && u.clientId == rawTxId)
+            }
+            if (targetPending != null) {
+                out.add(
+                    AiDraftEntry(
+                        date = targetPending.date,
+                        type = targetPending.type,
+                        amount = abs(targetPending.amount),
+                        category = targetPending.category,
+                        payAccount = targetPending.payAccount,
+                        payee = targetPending.payee,
+                        memo = targetPending.memo,
+                        action = "delete_pending",
+                        targetTxId = null,
+                        targetClientId = targetPending.clientId,
+                        beforeSummary = reasonNote.ifBlank { "删除本地待同步草稿" }
+                    )
+                )
+                continue
+            }
+
+            outRejected.add(AiRejectedDraft(i, "未找到要作废的目标流水 (txId=$rawTxId, clientId=$rawClientId)", o.toString().take(160)))
         }
         return out
     }
