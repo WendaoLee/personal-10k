@@ -1571,6 +1571,18 @@ private fun AssistantBodySection(
 
         if (msg.text.isNotBlank()) {
             if (msg.isError) {
+                val errSep = "\n\n[中断原因] "
+                val hasPartialMarkdown = msg.text.contains(errSep)
+                val partialBody = if (hasPartialMarkdown) msg.text.substringBefore(errSep).trim() else ""
+                val errorDetail = if (hasPartialMarkdown) msg.text.substringAfter(errSep).trim() else msg.text
+                if (partialBody.isNotBlank()) {
+                    MarkdownText(
+                        markdown = partialBody,
+                        textColor = palette.ink,
+                        selectable = true,
+                        onOpenUrl = onOpenUrl
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1580,7 +1592,7 @@ private fun AssistantBodySection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = msg.text,
+                        text = errorDetail,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                         color = palette.negative

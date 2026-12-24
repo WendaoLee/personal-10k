@@ -563,7 +563,7 @@ class DeepSeekClient {
         var roundsExecuted = 0
         val allReasoning = StringBuilder()
         val allCitations = LinkedHashMap<String, AiCitation>()
-        var finalContent = ""
+        val accumulatedContent = StringBuilder()
         val canWebSearch = enableWebSearch && isDeepSeek
         val toolsSchema = buildToolsSchema(
             includeWebTools = canWebSearch,
@@ -583,7 +583,7 @@ class DeepSeekClient {
                 round == 0 -> "正在思考..."
                 else -> "正在整理结果..."
             }
-            onProgress(allReasoning.toString(), finalContent, statusLabel)
+            onProgress(allReasoning.toString(), accumulatedContent.toString(), statusLabel)
 
             val streamResult = executeStreamingRound(
                 url = url,
@@ -594,6 +594,7 @@ class DeepSeekClient {
                 isDeepSeek = isDeepSeek,
                 useThinking = useThinking,
                 priorReasoning = allReasoning.toString(),
+                priorContent = accumulatedContent.toString(),
                 onDelta = onProgress
             )
 
@@ -605,9 +606,12 @@ class DeepSeekClient {
 
             val toolCalls = streamResult.buildToolCallsJson()
             val roundContent = streamResult.content.toString().trim()
+            if (roundContent.isNotBlank()) {
+                if (accumulatedContent.isNotEmpty()) accumulatedContent.append("\n\n")
+                accumulatedContent.append(roundContent)
+            }
 
             if (toolCalls == null || toolCalls.length() == 0) {
-                finalContent = roundContent
                 break
             }
 
@@ -656,7 +660,7 @@ class DeepSeekClient {
                     "propose_tx_deletes" -> "正在生成作废确认卡..."
                     else -> "正在处理..."
                 }
-                onProgress(allReasoning.toString(), roundContent, toolStatus)
+                onProgress(allReasoning.toString(), accumulatedContent.toString(), toolStatus)
 
                 val toolStart = System.currentTimeMillis()
                 val toolResult = executeLocalTool(
@@ -704,7 +708,9 @@ class DeepSeekClient {
             }
         }
 
-        finalContent = finalContent.replace(Regex("""\n?\[已提取\s*\d+\s*条记账草稿\]"""), "").trim()
+        var finalContent = accumulatedContent.toString()
+            .replace(Regex("""\n?\[已提取\s*\d+\s*条记账草稿\]"""), "")
+            .trim()
 
         if (proposedDrafts.isEmpty() && finalContent.contains("\"entries\"")) {
             extractFallbackDraftsFromText(finalContent, snapshot, accounts, syncedTxs, unsynced, proposedDrafts)
@@ -742,6 +748,7 @@ class DeepSeekClient {
         isDeepSeek: Boolean,
         useThinking: Boolean,
         priorReasoning: String,
+        priorContent: String,
         onDelta: (reasoning: String, content: String, statusNote: String?) -> Unit
     ): StreamAccumulator {
         val reqBody = JSONObject().apply {
@@ -840,18 +847,35 @@ class DeepSeekClient {
                             if (priorReasoning.isNotBlank()) append(priorReasoning).append("\n\n")
                             append(acc.reasoning)
                         }.trim()
+                        val mergedC = buildString {
+                            if (priorContent.isNotBlank()) {
+                                append(priorContent)
+                                if (acc.content.isNotEmpty()) append("\n\n")
+                            }
+                            append(acc.content)
+                        }
                         val note = if (acc.content.isEmpty() && acc.reasoning.isNotEmpty()) "正在深度思考..." else null
-                        onDelta(mergedR, acc.content.toString(), note)
+                        onDelta(mergedR, mergedC, note)
                     }
                 }
             }
 
-            // Final flush after stream completes
+            // Final flush after stream completes: keep explicit tool handoff note if tool_calls follow,
+            // so UI never briefly flickers back to "正在深度思考" between reasoning end and tool execution
             val mergedR = buildString {
                 if (priorReasoning.isNotBlank()) append(priorReasoning).append("\n\n")
                 append(acc.reasoning)
             }.trim()
-            onDelta(mergedR, acc.content.toString(), null)
+            val mergedC = buildString {
+                if (priorContent.isNotBlank()) {
+                    append(priorContent)
+                    if (acc.content.isNotEmpty()) append("\n\n")
+                }
+                append(acc.content)
+            }
+            val hasPendingToolCalls = acc.buildToolCallsJson()?.let { it.length() > 0 } == true
+            val finalFlushNote = if (hasPendingToolCalls) "正在调用工具..." else null
+            onDelta(mergedR, mergedC, finalFlushNote)
         }
         } finally {
             cancelHandle.dispose()

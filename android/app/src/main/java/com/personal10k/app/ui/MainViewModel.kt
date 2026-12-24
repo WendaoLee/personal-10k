@@ -121,6 +121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var hubChatStreamDetached = false
     @Volatile private var hubDirectStreamConfirmedSaved = false
     @Volatile private var hubDirectStreamStartedAtMs = 0L
+    @Volatile private var hubTurnConfirmedUserMsgId = 0L
     @Volatile private var activeCloudRunId: String = ""
     private val completedCloudRunIds = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -332,8 +333,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val images: List<EncodedImage>,
         val docs: List<AttachedDocument>
     )
+    private data class FailedHubTurnPayload(
+        val text: String,
+        val images: List<EncodedImage> = emptyList(),
+        val docs: List<AttachedDocument> = emptyList(),
+        val fallbackAttachments: List<HubAttachmentDto> = emptyList()
+    )
     private val failedAiTurns = java.util.concurrent.ConcurrentHashMap<String, FailedAiTurn>()
-    private val failedHubCloudTurns = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private val failedHubCloudTurns = java.util.concurrent.ConcurrentHashMap<Long, FailedHubTurnPayload>()
+    @Volatile private var lastDispatchedHubPayload: FailedHubTurnPayload? = null
 
     private val _hubQueuedItems = MutableStateFlow<List<HubQueuedItemDto>>(emptyList())
     val hubQueuedItems: StateFlow<List<HubQueuedItemDto>> = _hubQueuedItems.asStateFlow()
@@ -429,12 +437,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun normalizeRestoredAiMessages(msgs: List<AiChatMessage>): List<AiChatMessage> {
+        if (msgs.isEmpty()) return msgs
+        val sanitized = msgs.map { m ->
+            if (m.isStreaming || m.statusNote != null) m.copy(isStreaming = false, statusNote = null) else m
+        }
+        return if (!_isAiSending.value && sanitized.last().role == "user") {
+            sanitized + AiChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = "assistant",
+                text = "上次回复因熄屏或后台中断未完成，点击可重试",
+                isStreaming = false,
+                isError = true
+            )
+        } else {
+            sanitized
+        }
+    }
+
     private fun restoreLatestAiSession() {
         viewModelScope.launch {
             runCatching {
                 val latest = aiMemory.getLatestActiveSession()
                 if (latest != null && _aiMessages.value.isEmpty() && !userStartedNewAiChat) {
-                    val msgs = aiMemory.loadSessionMessages(latest.id)
+                    val msgs = normalizeRestoredAiMessages(aiMemory.loadSessionMessages(latest.id))
                     if (msgs.isNotEmpty()) {
                         _activeAiSessionId.value = latest.id
                         _aiMessages.value = msgs
@@ -1471,7 +1497,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (_aiMessages.value.isEmpty() && !hasRestoredInitialAiSession && !userStartedNewAiChat) {
                     val latest = aiMemory.getLatestActiveSession()
                     if (latest != null) {
-                        val msgs = aiMemory.loadSessionMessages(latest.id)
+                        val msgs = normalizeRestoredAiMessages(aiMemory.loadSessionMessages(latest.id))
                         if (msgs.isNotEmpty()) {
                             _activeAiSessionId.value = latest.id
                             _aiMessages.value = msgs
@@ -1793,12 +1819,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _aiMessages.value = _aiMessages.value.map { m ->
                     if (m.id != assistantMsgId) m
-                    else m.copy(
-                        text = errText,
-                        statusNote = null,
-                        isStreaming = false,
-                        isError = true
-                    )
+                    else {
+                        val partial = m.text.trim()
+                        val combined = if (partial.isNotBlank()) "$partial\n\n[中断原因] $errText" else errText
+                        m.copy(
+                            text = combined,
+                            statusNote = null,
+                            isStreaming = false,
+                            isError = true
+                        )
+                    }
                 }
                 val errNow = System.currentTimeMillis()
                 runCatching {
@@ -1845,19 +1875,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             cur.take(errIdx).lastOrNull { it.role == "user" }
         }
-        val retryText = saved?.text?.ifBlank { prevUser?.text.orEmpty() } ?: prevUser?.text.orEmpty()
-        val retryImages = saved?.images.orEmpty()
-        val retryDocs = saved?.docs.orEmpty()
-        if (retryText.isBlank() && retryImages.isEmpty() && retryDocs.isEmpty()) return
+        viewModelScope.launch {
+            if (_isAiSending.value) return@launch
+            val recoveredImages: List<EncodedImage> = when {
+                !saved?.images.isNullOrEmpty() -> saved!!.images
+                !prevUser?.imagePreviews.isNullOrEmpty() -> prevUser!!.imagePreviews
+                !prevUser?.imagePaths.isNullOrEmpty() -> {
+                    prevUser!!.imagePaths.mapNotNull { p -> ImageEncoder.encodeFile(File(p)) }
+                }
+                else -> emptyList()
+            }
+            if ((prevUser?.imageCount ?: 0) > 0 && recoveredImages.isEmpty()) {
+                _banner.value = UiBanner("原图片本地缓存已清理，请重新选择图片发送", isError = true)
+                return@launch
+            }
+            val retryDocs = saved?.docs.orEmpty()
+            val rawPrevText = prevUser?.text.orEmpty()
+            val cleanedPrevText = if (recoveredImages.isNotEmpty() && rawPrevText == "请识别截图中的账单并整理记账草稿") "" else rawPrevText
+            val retryText = saved?.text?.takeIf { it.isNotBlank() } ?: cleanedPrevText
+            if (retryText.isBlank() && recoveredImages.isEmpty() && retryDocs.isEmpty()) return@launch
 
-        val idsToDrop = buildSet {
-            add(errorMsgId)
-            if (prevUser != null) add(prevUser.id)
+            val idsToDrop = buildSet {
+                add(errorMsgId)
+                if (prevUser != null) add(prevUser.id)
+            }
+            _aiMessages.value = _aiMessages.value.filterNot { it.id in idsToDrop }
+            if (recoveredImages.isNotEmpty()) _aiPendingImages.value = recoveredImages
+            if (retryDocs.isNotEmpty()) _aiPendingDocs.value = retryDocs
+            sendAiMessage(retryText)
         }
-        _aiMessages.value = cur.filterNot { it.id in idsToDrop }
-        if (retryImages.isNotEmpty()) _aiPendingImages.value = retryImages
-        if (retryDocs.isNotEmpty()) _aiPendingDocs.value = retryDocs
-        sendAiMessage(retryText)
     }
 
     fun recordAiDraftCardRendered(msgId: String, renderedCount: Int, committedCount: Int) {
@@ -2633,19 +2679,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (run.runId.isNotBlank() && completedCloudRunIds.contains(run.runId)) {
                 return
             }
-            if (run.runId.isNotBlank() && activeCloudRunId.isNotBlank() && activeCloudRunId != run.runId) {
-                // Switched to a newer run (e.g. drained from queue) -> reset previous streaming text/steps cleanly
+            val isNewRun = run.runId.isNotBlank() && activeCloudRunId != run.runId
+            if (isNewRun && activeCloudRunId.isNotBlank()) {
+                // Switched to a newer run (e.g. drained from queue) -> reset previous streaming text cleanly
                 _hubStreamingText.value = ""
-                _hubLiveSteps.value = emptyList()
             }
             activeCloudRunId = run.runId
+            if (run.userMsgId > 0L) {
+                hubTurnConfirmedUserMsgId = maxOf(hubTurnConfirmedUserMsgId, run.userMsgId)
+            }
             _isHubSending.value = true
             if (run.startedAt > 0L) _hubTurnStartMs.value = run.startedAt
             else if (_hubTurnStartMs.value == 0L) _hubTurnStartMs.value = System.currentTimeMillis()
             if (run.text.length >= _hubStreamingText.value.length || _hubStreamingText.value.isBlank()) {
                 _hubStreamingText.value = run.text
             }
-            if (run.steps.isNotEmpty()) {
+            if (isNewRun || run.steps.isNotEmpty()) {
                 _hubLiveSteps.value = run.steps
             }
             _hubStatusNote.value = run.statusNote.ifBlank {
@@ -2754,11 +2803,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 creds.setHubLastNotifiedId(msg.id)
             }
         }
-        if (activeCloudRunId.isBlank() || runId.isBlank() || activeCloudRunId == runId) {
+        if (activeCloudRunId.isBlank() || runId.isBlank() || activeCloudRunId == runId || !_isHubSending.value) {
             clearHubStreamingUiState()
         }
         if (!alreadyHandled && status == "error" && !err.isNullOrBlank()) {
-            appendLocalHubErrorCard(err)
+            appendLocalHubErrorCard(err, explicitPayload = lastDispatchedHubPayload)
             _banner.value = UiBanner("大鲸鲸回复失败：$err", isError = true)
         }
     }
@@ -2769,13 +2818,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _hubMessages.update { cur -> cur.filterNot { it.kind == "error_local" } }
     }
 
-    private fun appendLocalHubErrorCard(errMsg: String, explicitPrompt: String = "") {
-        val promptToRetry = explicitPrompt.ifBlank {
-            _hubMessages.value.lastOrNull { it.role == "user" && it.kind != "failed_local" }?.text.orEmpty()
-        }
+    private fun appendLocalHubErrorCard(
+        errMsg: String,
+        explicitPayload: FailedHubTurnPayload? = null
+    ) {
+        val lastUser = _hubMessages.value.lastOrNull { it.role == "user" && it.kind != "failed_local" }
+        val payloadToSave = explicitPayload ?: FailedHubTurnPayload(
+            text = lastUser?.text.orEmpty(),
+            fallbackAttachments = lastUser?.attachments.orEmpty()
+        )
         val errId = -System.currentTimeMillis()
-        if (promptToRetry.isNotBlank()) {
-            failedHubCloudTurns[errId] = promptToRetry
+        if (payloadToSave.text.isNotBlank() ||
+            payloadToSave.images.isNotEmpty() ||
+            payloadToSave.docs.isNotEmpty() ||
+            payloadToSave.fallbackAttachments.isNotEmpty()
+        ) {
+            failedHubCloudTurns[errId] = payloadToSave
         }
         val errCard = HubMessageDto(
             id = errId,
@@ -2791,14 +2849,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryBigJingjingError(errorLocalId: Long) {
         if (_isHubSending.value) return
-        val prompt = failedHubCloudTurns.remove(errorLocalId)
-            ?: _hubMessages.value.lastOrNull { it.role == "user" && it.kind != "failed_local" }?.text.orEmpty()
+        val payload = failedHubCloudTurns.remove(errorLocalId)
+        val lastUser = _hubMessages.value.lastOrNull { it.role == "user" && it.kind != "failed_local" }
         _hubMessages.update { cur -> cur.filterNot { it.id == errorLocalId || it.kind == "error_local" } }
         _hubConnectionError.value = null
-        if (prompt.isNotBlank()) {
-            sendBigJingjingMessage(prompt)
-        } else {
-            reconnectBigJingjingNow()
+        viewModelScope.launch {
+            if (_isHubSending.value) return@launch
+            val imagesToSend: List<EncodedImage> = when {
+                !payload?.images.isNullOrEmpty() -> payload!!.images
+                else -> {
+                    val atts = payload?.fallbackAttachments?.ifEmpty { null } ?: lastUser?.attachments.orEmpty()
+                    atts.filter { it.kind == "image" || it.mimeType.startsWith("image/") }.mapNotNull { att ->
+                        val path = resolveHubAttachmentPath(att) ?: return@mapNotNull null
+                        ImageEncoder.encodeFile(File(path))
+                    }
+                }
+            }
+            val docsToSend = payload?.docs.orEmpty()
+            val rawText = payload?.text ?: lastUser?.text.orEmpty()
+            val cleanedText = if (imagesToSend.isNotEmpty() && rawText.trim() == "请查看我发来的图片") "" else rawText
+            if (cleanedText.isNotBlank() || imagesToSend.isNotEmpty() || docsToSend.isNotEmpty()) {
+                if (imagesToSend.isNotEmpty()) _hubPendingImages.value = imagesToSend
+                if (docsToSend.isNotEmpty()) _hubPendingDocs.value = docsToSend
+                sendBigJingjingMessage(cleanedText)
+            } else {
+                reconnectBigJingjingNow()
+            }
         }
     }
 
@@ -2812,6 +2888,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hubChatStreamDetached = false
         hubDirectStreamConfirmedSaved = false
         hubDirectStreamStartedAtMs = 0L
+        hubTurnConfirmedUserMsgId = 0L
         _hubStreamingText.value = ""
         _hubStatusNote.value = null
         _hubLiveSteps.value = emptyList()
@@ -2849,14 +2926,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 map.values.sortedByDescending { it.id }
             }
         }
-        // Self-healing guard: if a completed assistant chat reply for the active turn already arrived
-        // (e.g. while screen was off and /api/chat socket froze), immediately dismiss the zombie streaming card!
+        // Self-healing guard: uses monotonic server userMsgId primary key (immune to phone/server clock skew)
+        // with wall-clock and streamed-prefix fallbacks to dismiss any half-open zombie streaming card immediately.
         if (_isHubSending.value) {
+            val confirmedUserId = hubTurnConfirmedUserMsgId
             val turnStart = _hubTurnStartMs.value
             val streamSnippet = _hubStreamingText.value.trim().take(28)
             val turnReplyArrived = msgs.any { m ->
                 m.id > 0L && m.role == "assistant" && m.kind == "chat" && (
-                    (turnStart > 0L && m.createdAt >= turnStart - 3_000L) ||
+                    (confirmedUserId > 0L && m.id > confirmedUserId) ||
+                        (confirmedUserId == 0L && turnStart > 0L && m.createdAt >= turnStart - 3_000L) ||
                         (streamSnippet.length >= 12 && m.text.trim().startsWith(streamSnippet))
                     )
             }
@@ -3219,7 +3298,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _hubQueuedItems.value = _hubQueuedItems.value.filterNot { it.id == tempId }
-                _banner.value = UiBanner("插队发送失败：${e.message}", isError = true)
+                val failedLocalId = -System.currentTimeMillis()
+                val failedPending = PendingHubSend(
+                    localId = failedLocalId,
+                    clientReqId = clientReqId,
+                    text = text,
+                    images = images,
+                    docs = docs,
+                    userSavedOnServer = false
+                )
+                pendingHubSends[failedLocalId] = failedPending
+                val localAtts = if (images.isNotEmpty()) {
+                    ChatImageStore.saveLocalHubTempImages(
+                        context = getApplication(),
+                        localKey = clientReqId.ifBlank { "${-failedLocalId}" },
+                        images = images
+                    )
+                } else emptyList()
+                val docHeader = if (docs.isNotEmpty()) "[附带文档：${docs.joinToString("、") { it.fileName }}]" else ""
+                val bubbleText = when {
+                    docHeader.isNotEmpty() && text.isNotBlank() -> "$docHeader\n$text"
+                    docHeader.isNotEmpty() -> docHeader
+                    text.isNotBlank() -> text
+                    images.isNotEmpty() -> ""
+                    else -> "请查看我发来的文档"
+                }
+                val failedBubble = HubMessageDto(
+                    id = failedLocalId,
+                    role = "user",
+                    kind = "failed_local",
+                    sourceLabel = "插队发送失败 · 点重试",
+                    text = bubbleText,
+                    attachments = localAtts,
+                    createdAt = -failedLocalId
+                )
+                _hubMessages.update { cur -> cur.filterNot { it.id == failedLocalId } + failedBubble }
+                _banner.value = UiBanner("插队发送失败，可点击气泡一键重试：${e.message}", isError = true)
             }
         }
     }
@@ -3263,7 +3377,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryFailedBigJingjingMessage(localId: Long) {
         val pending = pendingHubSends[localId] ?: return
-        if (_isHubSending.value) return
+        if (_isHubSending.value) {
+            pendingHubSends.remove(localId)
+            _hubMessages.update { cur -> cur.filterNot { it.id == localId } }
+            enqueueBigJingjingMessage(
+                text = pending.text,
+                clientReqId = pending.clientReqId,
+                images = pending.images,
+                docs = pending.docs
+            )
+            return
+        }
         dispatchBigJingjingSend(pending.copy(userSavedOnServer = false))
     }
 
@@ -3286,6 +3410,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         pendingHubSends[pending.localId] = pending
+        lastDispatchedHubPayload = FailedHubTurnPayload(
+            text = pending.text,
+            images = pending.images,
+            docs = pending.docs
+        )
         clearLocalHubErrorCards()
         val optimisticMsg = HubMessageDto(
             id = pending.localId,
@@ -3321,6 +3450,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hubChatStreamDetached = false
         hubDirectStreamConfirmedSaved = false
         hubDirectStreamStartedAtMs = System.currentTimeMillis()
+        hubTurnConfirmedUserMsgId = 0L
         activeCloudRunId = ""
         _hubStreamingText.value = ""
         _hubLiveSteps.value = emptyList()
@@ -3350,6 +3480,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onUserSaved = { userMsg ->
                         confirmedSaved = true
                         hubDirectStreamConfirmedSaved = true
+                        if (userMsg.id > 0L) {
+                            hubTurnConfirmedUserMsgId = maxOf(hubTurnConfirmedUserMsgId, userMsg.id)
+                        }
+                        if (userMsg.attachments.isNotEmpty()) {
+                            lastDispatchedHubPayload = lastDispatchedHubPayload?.copy(
+                                fallbackAttachments = userMsg.attachments
+                            )
+                        }
                         if (userMsg.attachments.isNotEmpty() && pending.images.isNotEmpty()) {
                             kotlinx.coroutines.runBlocking {
                                 ChatImageStore.bindUploadedHubImages(
@@ -3442,7 +3580,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         } else {
-                            appendLocalHubErrorCard(errMsg, explicitPrompt = pending.text)
+                            appendLocalHubErrorCard(errMsg, explicitPayload = lastDispatchedHubPayload)
                         }
                         _hubConnectionError.value = errMsg
                         _banner.value = UiBanner("大鲸鲸回复失败：$errMsg", isError = true)

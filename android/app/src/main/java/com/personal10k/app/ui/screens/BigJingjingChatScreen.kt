@@ -233,6 +233,7 @@ fun BigJingjingChatScreen(
     var showAttachSheet by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var inspectedCluster by remember { mutableStateOf<List<HubMessageDto>?>(null) }
+    var highlightedClusterMsgId by remember { mutableStateOf<Long?>(null) }
     var lightboxPath by remember { mutableStateOf<String?>(null) }
 
     ChatImageLightboxDialog(
@@ -242,12 +243,16 @@ fun BigJingjingChatScreen(
 
     inspectedCluster?.let { clusterItems ->
         ModalBottomSheet(
-            onDismissRequest = { inspectedCluster = null },
+            onDismissRequest = {
+                inspectedCluster = null
+                highlightedClusterMsgId = null
+            },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = palette.canvas
         ) {
             HubActivityClusterSheet(
                 items = clusterItems,
+                highlightedMsgId = highlightedClusterMsgId,
                 onOpenUrl = onOpenUrl
             )
         }
@@ -373,7 +378,7 @@ fun BigJingjingChatScreen(
         }
     }
     val topHeaderOffset = if (hasMoreHistory) 1 else 0
-    val totalListCount = topHeaderOffset + timelineEntries.size + if (isSending || streamingText.isNotBlank()) 1 else 0
+    val totalListCount = topHeaderOffset + timelineEntries.size + if (isSending) 1 else 0
 
     // Preserve exact viewport anchor when older history pages are prepended at the top
     val curOldestMsgId = messages.firstOrNull { it.id > 0L }?.id ?: 0L
@@ -414,7 +419,12 @@ fun BigJingjingChatScreen(
         if (idx >= 0) {
             didInitialScroll = true
             listState.animateScrollToItem(topHeaderOffset + idx)
+            val matchedEntry = timelineEntries[idx]
             highlightedMsgId = target.first
+            if (matchedEntry is HubTimelineEntry.ActivityCluster) {
+                highlightedClusterMsgId = target.first
+                inspectedCluster = matchedEntry.items
+            }
             onClearScrollTarget()
             delay(1800L)
             if (highlightedMsgId == target.first) highlightedMsgId = null
@@ -603,7 +613,7 @@ fun BigJingjingChatScreen(
                             }
                         }
                     }
-                    if (isSending || streamingText.isNotBlank()) {
+                    if (isSending) {
                         item(key = "hub_streaming_row") {
                             HubStreamingCard(
                                 text = streamingText,
@@ -1668,6 +1678,7 @@ private fun HubActivityClusterRow(
 @Composable
 private fun HubActivityClusterSheet(
     items: List<HubMessageDto>,
+    highlightedMsgId: Long? = null,
     onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalP10kPalette.current
@@ -1691,6 +1702,7 @@ private fun HubActivityClusterSheet(
             color = palette.ink
         )
         items.forEach { msg ->
+            val isTarget = highlightedMsgId != null && msg.id == highlightedMsgId
             val timeLabel = remember(msg.createdAt) {
                 if (msg.createdAt <= 0L) ""
                 else Instant.ofEpochMilli(msg.createdAt).atZone(ZoneId.systemDefault()).format(hubTimeFmt)
@@ -1703,7 +1715,11 @@ private fun HubActivityClusterSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(surfaceBg)
+                    .background(if (isTarget) palette.accentSoft.copy(alpha = 0.42f) else surfaceBg)
+                    .then(
+                        if (isTarget) Modifier.border(1.3.dp, palette.accent, RoundedCornerShape(16.dp))
+                        else Modifier
+                    )
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1834,8 +1850,9 @@ private fun HubStreamingCard(
         }
     }
 
-    val latestStep = liveSteps.lastOrNull { it.status == "running" } ?: liveSteps.lastOrNull()
-    val isWorking = liveSteps.any { it.status == "running" } || (
+    val runningStep = liveSteps.lastOrNull { it.status == "running" }
+    val latestStep = runningStep ?: liveSteps.lastOrNull()
+    val isWorking = runningStep != null || (
         !statusNote.isNullOrBlank() && (
             statusNote.contains("查") || statusNote.contains("翻") || statusNote.contains("记") ||
                 statusNote.contains("看") || statusNote.contains("联系") || statusNote.contains("找") ||
@@ -1844,6 +1861,18 @@ private fun HubStreamingCard(
         )
 
     val liveLabel = when {
+        runningStep != null -> buildString {
+            append(runningStep.label)
+            if (runningStep.detail.isNotBlank()) {
+                append(" · ")
+                append(runningStep.detail)
+            }
+        }
+        !statusNote.isNullOrBlank() && (
+            statusNote.startsWith("网络") ||
+                statusNote.contains("重连") ||
+                statusNote.contains("接回")
+            ) -> statusNote
         text.isNotBlank() -> "正在整理回复…"
         latestStep != null -> buildString {
             append(latestStep.label)
