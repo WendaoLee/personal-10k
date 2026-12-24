@@ -1508,6 +1508,14 @@ private fun AssistantBodySection(
             )
         }
 
+        val normalizedStatus = (msg.statusNote ?: "").removeSuffix("...").removeSuffix("…").trim()
+        val isGenericThinkingStatus = normalizedStatus.isBlank() ||
+            normalizedStatus == "正在深度思考" ||
+            normalizedStatus == "深度思考中" ||
+            normalizedStatus == "正在思考" ||
+            normalizedStatus == "思考中"
+        val isActivelyReasoning = msg.isStreaming && !msg.reasoning.isNullOrBlank() && msg.text.isBlank() && isGenericThinkingStatus
+
         if (!msg.reasoning.isNullOrBlank()) {
             Column(
                 modifier = Modifier
@@ -1519,14 +1527,14 @@ private fun AssistantBodySection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (msg.isStreaming && msg.text.isBlank()) {
+                    if (isActivelyReasoning) {
                         TypingDotsIndicator(color = palette.accent)
                     }
                     Text(
-                        text = if (msg.isStreaming && msg.text.isBlank()) "正在深度思考" else "已深度思考",
+                        text = if (isActivelyReasoning) "正在深度思考" else "已深度思考",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (msg.isStreaming && msg.text.isBlank()) palette.accent else palette.ink3
+                        color = if (isActivelyReasoning) palette.accent else palette.ink3
                     )
                     Icon(
                         imageVector = if (showReasoning) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
@@ -1610,23 +1618,28 @@ private fun AssistantBodySection(
             }
         }
 
-        // Always surface active tool/thinking status during streaming (including multi-round tool calls)
-        if (msg.isStreaming && (!msg.statusNote.isNullOrBlank() || (msg.text.isBlank() && msg.reasoning.isNullOrBlank()))) {
-            val noteText = (msg.statusNote ?: "思考中").removeSuffix("...").removeSuffix("…")
-            if (noteText.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-                ) {
-                    TypingDotsIndicator(color = palette.accent)
-                    Text(
-                        text = noteText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.ink2
-                    )
-                }
+        // Single live status row: never duplicates the reasoning header's "正在深度思考",
+        // while still surfacing active tool calls and pre-token thinking status cleanly.
+        val showBottomStatus = msg.isStreaming && when {
+            isActivelyReasoning -> false
+            normalizedStatus.isNotBlank() -> true
+            msg.text.isBlank() && msg.reasoning.isNullOrBlank() -> true
+            else -> false
+        }
+        if (showBottomStatus) {
+            val noteText = normalizedStatus.ifBlank { if (useReasoner) "正在深度思考" else "思考中" }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+            ) {
+                TypingDotsIndicator(color = palette.accent)
+                Text(
+                    text = noteText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.ink2
+                )
             }
         }
 
