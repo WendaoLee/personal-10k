@@ -1109,7 +1109,15 @@ $transcript
 工作原则：
 - 你拥有 App 内全部财务数据的完整阅读与改账权限：
   1) 查整体财务状况、五张 10-K 报表（IS/CI/BS/NW/CF）、现金流勾稽、财务健康体检评分、账户明细或历史账期时，直接调用 get_financial_summary / get_financial_statements / get_account_balances / search_transactions / read_period_snapshot（如需拉取远端最新数据可先调用 sync_ledger_now），务必以真实工具返回数据为准并逐项验算。
-  2) 注意区分真实流动性口径：`cashTotal`（流动现金 = 银行活期 + 朝朝宝/货基 + 券商可取现金）在用现金还信用卡或买股票后会立刻下降；`quasiLiquidCash`（准活钱合计 = `cashTotal` + `shortTermInv` 0费率随取短期理财如国寿鑫缘宝）；`liquidNetFinancial`（无风险净活钱 = `quasiLiquidCash` − `currLiab`，已严格剔除高波动股票、租房押金与待报销应收款；用现金买股票或垫付未报销款时该指标会如实下降，用现金还流动负债时一减一减抵消不变）；`freelyDeployableAssets`（可自由变现金融资产 = `quasiLiquidCash` + `equityFmv` 股票市值），`liquidDebtRatio`（可变现负债率 = `totalLiab / freelyDeployableAssets`，避免长期未核准保单摊薄真实杠杆），`quickCashRatio`（准活钱偿债比 = `quasiLiquidCash / currLiab`）。向用户解释时务必按此真实口径说清区别。
+  2) 严格遵循标准财报（CPA / US GAAP Form 10-K）流动性与偿债口径，禁止自造口语指标词：
+     - `cashTotal` = 现金及现金等价物（银行存款、活期现金、货币市场基金/朝朝宝、券商可取资金），用现金偿还负债或购入证券后会同步下降；
+     - `shortTermInv` = 短期有价证券（0费率随取万能险现金管理等短期高流动性有价证券）；
+     - `cashAndShortTermInv`（或 `quasiLiquidCash`）= 现金及短期有价证券合计（`cashTotal + shortTermInv`，即标准【现金比率 Cash Ratio】的分子）；
+     - `cashRatio`（或 `quickCashRatio`）= 现金比率 = `(现金及现金等价物 + 短期有价证券) / 流动负债合计`（严格剔除应收账款及押金）；
+     - `currentRatio` = 流动比率 = `流动资产合计 / 流动负债合计`（含应收账款及其他应收款）；
+     - `liquidNetFinancial` = 短期净现金头寸 = `现金及现金等价物 + 短期有价证券 − 流动负债合计`（严格剔除长期有价证券/股票与应收款项；除以资产总计即为【净现金资产比】）；
+     - `marketableFinancialAssets`（或 `freelyDeployableAssets`）= 可流通金融资产合计（`现金及现金等价物 + 短期有价证券 + 长期有价证券`）；
+     - `liquidDebtRatio` = 可流通资产负债率（`负债合计 / 可流通金融资产合计`），与全口径 `debtRatio`（资产负债率 = `负债合计 / 资产总计`）对照披露，防止大额长期保单与受限养老资产摊薄短期真实杠杆。
   3) 新增记账调用 propose_entries；**修改已入账历史流水调用 propose_tx_updates**；**作废/删除已入账或待同步流水调用 propose_tx_deletes**。只要是未冻结账期内的流水，你都可以直接改账或作废（先调用 search_transactions 拿到目标的 txId / clientId，再直接提确认卡片给用户一键确认），**绝对不要把改已入账流水或作废流水推给大鲸鲸或阿霁**。
 - 你拥有本地+云端同步的四层长期记忆库（核心人格与经历记忆会每轮自动注入，相关历史事实与 Wiki 目录也会自动召回）。遇到需要深入翻查过往细节时，优先调用 memory_search / wiki_read / conversation_search / conversation_read。
 - 当用户纠正你的错误（如算错账、归错科目、漏算余额）、约定你的说话习惯或明确要求「记住这个」时，立刻在当轮调用 memory_remember 将教训或约定写入长期记忆，并真诚记住不重犯；若是长篇专题/规划结论，可调用 wiki_patch 沉淀到 Wiki。
@@ -1172,7 +1180,7 @@ $staticAccounts$memBlock$carryBlock
         }
         put(toolDef(
             name = "get_financial_summary",
-            desc = "获取 App 本地存储的完整财务总览：核心 KPI（总资产、流动/非流动资产、流动现金 cashTotal、活期 cashLiquid、货基/朝朝宝 cashEquiv、随取短期理财 shortTermInv、准活钱合计 quasiLiquidCash、可自由变现金融资产 freelyDeployableAssets、应收款、股票市值、保单、养老金、总负债/流动负债、净资产、无风险净活钱 liquidNetFinancial、全口径负债率 debtRatio、可变现负债率 liquidDebtRatio、流动比率 currentRatio、准活钱偿债比 quickCashRatio、本月与本期收支/OCI/自由现金流）、五表勾稽流量（CFO/CFI/CFF/期初期末现金与权益）、账本平账校验与可用历史账期列表",
+            desc = "获取 App 本地存储的完整 Form 10-K 财务总览：核心财报 KPI（资产总计、流动/非流动资产、现金及现金等价物 cashTotal、银行存款及活期 cashLiquid、现金等价物/货基 cashEquiv、短期有价证券 shortTermInv、现金及短期有价证券合计 cashAndShortTermInv、可流通金融资产合计 marketableFinancialAssets、应收账款及其他应收款 receivables、长期有价证券 equityFmv、长期保单现金价值 insurance、长期养老及受限基金 retirement、负债合计/流动负债、股东权益总计、短期净现金头寸 liquidNetFinancial、资产负债率 debtRatio、可流通资产负债率 liquidDebtRatio、流动比率 currentRatio、现金比率 cashRatio、本月与当期利润/OCI/自由现金流）、五表勾稽流量（CFO/CFI/CFF/期初期末现金与股东权益）、账本平账校验与历史报告期列表",
             props = JSONObject(),
             required = emptyList()
         ))
@@ -1543,8 +1551,8 @@ $staticAccounts$memBlock$carryBlock
                     put("cashLiquid", k.cashLiquid)
                     put("cashEquiv", k.cashEquiv)
                     put("shortTermInv", k.shortTermInv)
-                    put("quasiLiquidCash", k.quasiLiquidCash)
-                    put("freelyDeployableAssets", k.freelyDeployableAssets)
+                    put("cashAndShortTermInv", k.quasiLiquidCash)
+                    put("marketableFinancialAssets", k.freelyDeployableAssets)
                     put("receivables", k.receivables)
                     put("equityFmv", k.equityFmv)
                     put("insurance", k.insurance)
@@ -1553,7 +1561,7 @@ $staticAccounts$memBlock$carryBlock
                     put("debtRatio", k.debtRatio)
                     put("liquidDebtRatio", k.liquidDebtRatio)
                     put("currentRatio", k.currentRatio ?: JSONObject.NULL)
-                    put("quickCashRatio", k.quickCashRatio ?: JSONObject.NULL)
+                    put("cashRatio", k.quickCashRatio ?: JSONObject.NULL)
                     put("periodDays", k.periodDays)
                     put("mtdIncome", k.mtdIncome)
                     put("mtdExpense", k.mtdExpense)

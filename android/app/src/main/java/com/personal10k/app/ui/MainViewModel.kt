@@ -1713,10 +1713,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     put("totalLiab", k.totalLiab)
                                     put("totalEquity", k.totalEquity)
                                     put("cashTotal", k.cashTotal)
-                                    put("quasiLiquidCash", k.quasiLiquidCash)
+                                    put("cashAndShortTermInv", k.quasiLiquidCash)
                                     put("liquidNetFinancial", k.liquidNetFinancial)
                                     put("liquidDebtRatio", k.liquidDebtRatio)
-                                    put("quickCashRatio", k.quickCashRatio ?: org.json.JSONObject.NULL)
+                                    put("cashRatio", k.quickCashRatio ?: org.json.JSONObject.NULL)
                                 }
                             }.toString()
                         }
@@ -1735,10 +1735,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 put("totalLiab", k.totalLiab)
                                 put("totalEquity", k.totalEquity)
                                 put("cashTotal", k.cashTotal)
-                                put("quasiLiquidCash", k.quasiLiquidCash)
+                                put("cashAndShortTermInv", k.quasiLiquidCash)
                                 put("liquidNetFinancial", k.liquidNetFinancial)
                                 put("liquidDebtRatio", k.liquidDebtRatio)
-                                put("quickCashRatio", k.quickCashRatio ?: org.json.JSONObject.NULL)
+                                put("cashRatio", k.quickCashRatio ?: org.json.JSONObject.NULL)
                                 put("periodIncome", k.ytdIncome)
                                 put("periodExpense", k.ytdExpense)
                                 put("periodNetIncome", k.ytdNetIncome)
@@ -3158,10 +3158,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         put("totalLiab", k.totalLiab)
                         put("totalEquity", k.totalEquity)
                         put("cashTotal", k.cashTotal)
-                        put("quasiLiquidCash", k.quasiLiquidCash)
+                        put("cashAndShortTermInv", k.quasiLiquidCash)
                         put("liquidNetFinancial", k.liquidNetFinancial)
                         put("liquidDebtRatio", k.liquidDebtRatio)
-                        put("quickCashRatio", k.quickCashRatio ?: org.json.JSONObject.NULL)
+                        put("cashRatio", k.quickCashRatio ?: org.json.JSONObject.NULL)
                     }.toString()
                 },
                 onProgress = { _, _, _ -> }
