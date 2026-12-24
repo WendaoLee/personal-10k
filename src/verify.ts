@@ -43,9 +43,14 @@ for (const book of booksToTest) {
   }
 
   const snap = await buildMobileSnapshot(book);
-  console.log(`Mobile snapshot (${book}): accounts=${snap.accounts.length} recentTxs=${snap.recentTxs.length} equity=${snap.kpis.totalEquity.toFixed(2)}`);
+  console.log(`Mobile snapshot (${book}): accounts=${snap.accounts.length} recentTxs=${snap.recentTxs.length} equity=${snap.kpis.totalEquity.toFixed(2)} quasiLiquid=${snap.kpis.quasiLiquidCash.toFixed(2)} netQuasi=${snap.kpis.liquidNetFinancial.toFixed(2)} quickRatio=${snap.kpis.quickCashRatio}`);
   if (snap.accounts.length < 5 || !snap.valid || snap.maxDiff !== 0) {
     console.error(`FAILED mobile snapshot check for ${book}`);
+    process.exit(1);
+  }
+  const expectedNetQuasi = Math.round((snap.kpis.cashTotal + snap.kpis.shortTermInv - snap.kpis.currLiab) * 100) / 100;
+  if (Math.abs(snap.kpis.liquidNetFinancial - expectedNetQuasi) > 0.01) {
+    console.error(`FAILED strict quasi-liquid net formula for ${book}: got=${snap.kpis.liquidNetFinancial} expected=${expectedNetQuasi}`);
     process.exit(1);
   }
   for (const tx of snap.recentTxs) {

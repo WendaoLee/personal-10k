@@ -1210,6 +1210,9 @@ export interface MobileSnapshot {
     cashTotal: number;
     cashLiquid: number;
     cashEquiv: number;
+    shortTermInv: number;
+    quasiLiquidCash: number;
+    freelyDeployableAssets: number;
     receivables: number;
     equityFmv: number;
     insurance: number;
@@ -1220,7 +1223,10 @@ export interface MobileSnapshot {
     totalEquity: number;
     liquidNetFinancial: number;
     debtRatio: number;
+    liquidDebtRatio: number;
     currentRatio: number | null;
+    quickCashRatio: number | null;
+    periodDays: number;
     mtdIncome: number;
     mtdExpense: number;
     mtdNetIncome: number;
@@ -1364,9 +1370,20 @@ export async function buildMobileSnapshot(book: BookKey = "real", periodKey?: st
       };
     });
 
-  const liquidNetFinancial = r2(bs.CASH_TOTAL + bs.A_SHORT_INV + bs.EQUITY_INV_FMV - bs.CURR_LIAB);
+  const quasiLiquidCash = r2(bs.CASH_TOTAL + bs.A_SHORT_INV);
+  const freelyDeployableAssets = r2(quasiLiquidCash + bs.EQUITY_INV_FMV);
+  // Strict risk-free net quasi-liquid cash: excludes volatile equity holdings and illiquid deposit/reimbursement receivables
+  const liquidNetFinancial = r2(quasiLiquidCash - bs.CURR_LIAB);
   const debtRatio = bs.TOTAL_ASSETS > 0 ? Math.round((bs.TOTAL_LIAB / bs.TOTAL_ASSETS) * 10000) / 10000 : 0;
+  const liquidDebtRatio = freelyDeployableAssets > 0
+    ? Math.round((bs.TOTAL_LIAB / freelyDeployableAssets) * 10000) / 10000
+    : (bs.TOTAL_LIAB > 0 ? 1 : 0);
   const currentRatio = bs.CURR_LIAB > 0 ? r2(bs.CURR_ASSETS / bs.CURR_LIAB) : null;
+  const quickCashRatio = bs.CURR_LIAB > 0 ? r2(quasiLiquidCash / bs.CURR_LIAB) : null;
+  const periodDays = Math.max(
+    1,
+    Math.round((Date.parse(selFlow.endDate + "T00:00:00Z") - Date.parse(selFlow.startDate + "T00:00:00Z")) / 86_400_000) + 1
+  );
 
   const inc = selFlow.inc;
   const cf = selFlow.cf;
@@ -1513,6 +1530,9 @@ export async function buildMobileSnapshot(book: BookKey = "real", periodKey?: st
       cashTotal: bs.CASH_TOTAL,
       cashLiquid: bs.A_CASH,
       cashEquiv: bs.A_MMF,
+      shortTermInv: bs.A_SHORT_INV,
+      quasiLiquidCash,
+      freelyDeployableAssets,
       receivables: bs.A_RECV,
       equityFmv: bs.EQUITY_INV_FMV,
       insurance: bs.A_INSURANCE,
@@ -1523,7 +1543,10 @@ export async function buildMobileSnapshot(book: BookKey = "real", periodKey?: st
       totalEquity: bs.TOTAL_EQUITY,
       liquidNetFinancial,
       debtRatio,
+      liquidDebtRatio,
       currentRatio,
+      quickCashRatio,
+      periodDays,
       mtdIncome,
       mtdExpense,
       mtdNetIncome: r2(mtdIncome - mtdExpense),
