@@ -419,6 +419,10 @@ object BrandLogos {
                 BrandLogoSpec(R.drawable.ic_logo_wechat, fullBleed = true)
             acc.contains("meituan") || label.contains("美团") ->
                 BrandLogoSpec(R.drawable.ic_logo_meituan, fullBleed = true)
+            acc.contains("jdbaitiao") || acc.contains("baitiao") || label.contains("白条") || label.contains("京东") ->
+                BrandLogoSpec(R.drawable.ic_logo_jd, fullBleed = true)
+            acc.contains("douyin") || label.contains("抖音") ->
+                BrandLogoSpec(R.drawable.ic_logo_douyin, fullBleed = true)
             acc.contains("cmb") || acc.contains("zhaozhaobao") || acc.contains("ezhaodai") ||
                 label.contains("招行") || label.contains("招商") || label.contains("朝朝宝") || label.contains("e招贷") ->
                 BrandLogoSpec(R.drawable.ic_logo_cmb, fullBleed = false)

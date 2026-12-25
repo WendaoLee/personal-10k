@@ -14,7 +14,11 @@
     "余额宝": "Assets:Cash:YuEBao",
     "账户余额": "Assets:Cash:Alipay",
     "美团月付": "Liabilities:ShortTerm:Meituan",
-    "花呗": "Liabilities:ShortTerm:Meituan"
+    "花呗": "Liabilities:ShortTerm:Meituan",
+    "京东白条": "Liabilities:ShortTerm:JDBaitiao",
+    "白条": "Liabilities:ShortTerm:JDBaitiao",
+    "抖音月付": "Liabilities:ShortTerm:Douyin",
+    "抖音放心花": "Liabilities:ShortTerm:Douyin"
   },
   "rules": [
     { "keywords": ["星巴克", "瑞幸", "Manner", "美团外卖", "饿了么", "盒马", "山姆", "叮咚", "肯德基", "麦当劳", "海底捞", "餐厅", "拉面", "咖啡", "超市", "便利店", "菜场", "霸王茶姬", "喜茶"], "account": "Expenses:Living:Food" },
