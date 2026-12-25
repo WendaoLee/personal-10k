@@ -413,6 +413,8 @@ object BrandLogos {
         val acc = account.lowercase()
         val label = name.lowercase()
         return when {
+            acc.contains("huabei") || label.contains("花呗") ->
+                BrandLogoSpec(R.drawable.ic_logo_huabei, fullBleed = true)
             acc.contains("alipay") || acc.contains("yuebao") || label.contains("支付宝") || label.contains("余额宝") ->
                 BrandLogoSpec(R.drawable.ic_logo_alipay, fullBleed = true)
             acc.contains("wechat") || label.contains("微信") ->

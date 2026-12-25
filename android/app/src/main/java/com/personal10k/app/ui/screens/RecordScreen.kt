@@ -121,6 +121,7 @@ private val FALLBACK_PAY = listOf(
     PickerAccount("Liabilities:ShortTerm:Meituan", "美团月付/账单", "美团月付", "L_PAYABLE"),
     PickerAccount("Liabilities:ShortTerm:JDBaitiao", "京东白条", "京东白条", "L_PAYABLE"),
     PickerAccount("Liabilities:ShortTerm:Douyin", "抖音月付", "抖音月付", "L_PAYABLE"),
+    PickerAccount("Liabilities:ShortTerm:Huabei", "花呗", "花呗", "L_PAYABLE"),
     PickerAccount("Assets:Cash:Alipay", "支付宝余额", "支付宝余额", "A_CASH")
 )
 
@@ -210,6 +211,7 @@ fun RecordScreen(
                     PickerAccount("Liabilities:ShortTerm:Meituan", "美团月付/账单", "美团月付/账单", "L_PAYABLE"),
                     PickerAccount("Liabilities:ShortTerm:JDBaitiao", "京东白条", "京东白条", "L_PAYABLE"),
                     PickerAccount("Liabilities:ShortTerm:Douyin", "抖音月付", "抖音月付", "L_PAYABLE"),
+                    PickerAccount("Liabilities:ShortTerm:Huabei", "花呗", "花呗", "L_PAYABLE"),
                     PickerAccount("Liabilities:ShortTerm:CMBInstallment", "招行分期", "招行分期", "L_PAYABLE"),
                     PickerAccount("Liabilities:ShortTerm:EZhaoDai", "e招贷", "e招贷", "L_SHORT_DEBT")
                 )
