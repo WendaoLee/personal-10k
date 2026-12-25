@@ -175,7 +175,7 @@ object AmapMcpClient {
         val safeArgs = runCatching { JSONObject(arguments.toString()) }.getOrDefault(JSONObject())
 
         var attemptedReinit = false
-        while (true) {
+        for (attempt in 0..1) {
             var usedSessionId: String? = null
             try {
                 val state = ensureSession(clean)
@@ -263,6 +263,7 @@ object AmapMcpClient {
                 return@withContext errorJson(rawToolName, friendlyError(e, clean))
             }
         }
+        return@withContext errorJson(rawToolName, "高德工具调用失败")
     }
 
     private suspend fun ensureSession(cleanKey: String): SessionState {
@@ -712,7 +713,7 @@ object AmapMcpClient {
         }
     }
 
-    private fun friendlyError(e: Exception, cleanKey: String): String {
+    private fun friendlyError(e: Throwable, cleanKey: String): String {
         val msg = when (e) {
             is UnknownHostException -> "无法连接高德地图服务，请检查网络"
             is SocketTimeoutException -> "高德地图请求超时，请稍后重试"
