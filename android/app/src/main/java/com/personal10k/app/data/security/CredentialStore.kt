@@ -18,9 +18,11 @@ data class AiConfig(
     val visionModel: String = DEFAULT_VISION_MODEL,
     val chatModel: String = DEFAULT_CHAT_MODEL,
     val reasonerModel: String = DEFAULT_REASONER_MODEL,
-    val ttsVoice: String = DEFAULT_TTS_VOICE
+    val ttsVoice: String = DEFAULT_TTS_VOICE,
+    val amapApiKey: String = ""
 ) {
     val isConfigured: Boolean get() = apiKey.isNotBlank()
+    val isAmapConfigured: Boolean get() = amapApiKey.isNotBlank()
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -108,6 +110,7 @@ class CredentialStore(context: Context) {
 
     fun getAiConfig(): AiConfig {
         val key = securePrefs.getString(KEY_AI_API_KEY, "").orEmpty().trim()
+        val amapKey = securePrefs.getString(KEY_AMAP_API_KEY, "").orEmpty().trim()
         val baseUrl = uiPrefs.getString(KEY_AI_BASE_URL, AiConfig.DEFAULT_BASE_URL)
             .orEmpty().trim().ifEmpty { AiConfig.DEFAULT_BASE_URL }
         val vision = uiPrefs.getString(KEY_AI_VISION_MODEL, AiConfig.DEFAULT_VISION_MODEL)
@@ -124,13 +127,15 @@ class CredentialStore(context: Context) {
             visionModel = vision,
             chatModel = chat,
             reasonerModel = reasoner,
-            ttsVoice = ttsVoice
+            ttsVoice = ttsVoice,
+            amapApiKey = amapKey
         )
     }
 
     fun saveAiConfig(cfg: AiConfig) {
         securePrefs.edit()
             .putString(KEY_AI_API_KEY, cfg.apiKey.trim())
+            .putString(KEY_AMAP_API_KEY, cfg.amapApiKey.trim())
             .apply()
         uiPrefs.edit()
             .putString(KEY_AI_BASE_URL, cfg.baseUrl.trim().trimEnd('/').ifEmpty { AiConfig.DEFAULT_BASE_URL })
@@ -264,6 +269,7 @@ class CredentialStore(context: Context) {
         private const val KEY_ACCOUNT_ORDER = "account_order"
         private const val KEY_SELECTED_PERIOD = "selected_period"
         private const val KEY_AI_API_KEY = "ai_api_key"
+        private const val KEY_AMAP_API_KEY = "ai_amap_api_key"
         private const val KEY_AI_BASE_URL = "ai_base_url"
         private const val KEY_AI_VISION_MODEL = "ai_vision_model"
         private const val KEY_AI_CHAT_MODEL = "ai_chat_model"

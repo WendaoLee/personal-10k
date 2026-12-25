@@ -469,10 +469,36 @@ class DeepSeekClient {
         }
         val isDeepSeek = isDeepSeekEndpoint(config.baseUrl, model)
 
+        val amapKey = config.amapApiKey.trim()
+        val amapTools = if (amapKey.isNotEmpty()) {
+            if (!AmapMcpClient.hasCachedTools(amapKey)) {
+                onProgress("", "", "正在连接高德地图工具...")
+            }
+            try {
+                AmapMcpClient.listTools(amapKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        val amapToolMap = amapTools.associateBy { it.exposedName }
+
         val messages = JSONArray()
         messages.put(JSONObject().apply {
             put("role", "system")
-            put("content", buildCacheFriendlySystemPrompt(snapshot, accounts, userMemoryPrompt, carryOverSummaryBlock))
+            put(
+                "content",
+                buildCacheFriendlySystemPrompt(
+                    snapshot = snapshot,
+                    accounts = accounts,
+                    userMemoryPrompt = userMemoryPrompt,
+                    carryOverSummaryBlock = carryOverSummaryBlock,
+                    amapEnabled = amapTools.isNotEmpty()
+                )
+            )
         })
 
         // Append-only context: fixed tail exchanges from the immediately preceding session (frozen for this session)
@@ -570,7 +596,8 @@ class DeepSeekClient {
             includeBigJingjingTools = onAskBigJingjing != null,
             includePersonalMemoTool = onReadPersonalMemo != null,
             includeSyncTool = onSyncLedger != null,
-            includePeriodSnapshotTool = onReadPeriodSnapshot != null
+            includePeriodSnapshotTool = onReadPeriodSnapshot != null,
+            amapTools = amapTools
         )
 
         val url = "${normalizeBase(config.baseUrl)}/chat/completions"
@@ -658,7 +685,11 @@ class DeepSeekClient {
                     "propose_entries" -> "正在生成入账预览..."
                     "propose_tx_updates" -> "正在生成改账确认卡..."
                     "propose_tx_deletes" -> "正在生成作废确认卡..."
-                    else -> "正在处理..."
+                    else -> if (fnName.startsWith(AmapMcpClient.TOOL_PREFIX)) {
+                        amapToolStatus(fnName, args)
+                    } else {
+                        "正在处理..."
+                    }
                 }
                 onProgress(allReasoning.toString(), accumulatedContent.toString(), toolStatus)
 
@@ -680,6 +711,7 @@ class DeepSeekClient {
                     onReadPersonalMemo = onReadPersonalMemo,
                     onSyncLedger = onSyncLedger,
                     onReadPeriodSnapshot = onReadPeriodSnapshot,
+                    amapToolMap = amapToolMap,
                     outDrafts = proposedDrafts,
                     outRejectedDrafts = rejectedDrafts,
                     onProposedRawCount = { proposedRawCount += it },
@@ -1084,13 +1116,17 @@ $transcript
         snapshot: MobileSnapshotDto?,
         accounts: List<AccountCacheEntity>,
         userMemoryPrompt: String = "",
-        carryOverSummaryBlock: String = ""
+        carryOverSummaryBlock: String = "",
+        amapEnabled: Boolean = false
     ): String {
         val staticAccounts = accounts.joinToString("\n") { a ->
             "- ${a.account} | ${a.name} (${a.root})"
         }
         val today = LocalDate.now().toString()
         val closedThrough = snapshot?.closedThrough ?: "尚未冻结"
+        val amapBlock = if (amapEnabled) {
+            "\n- 你已直连高德地图官方 MCP（工具名以 amap_ 开头）。涉及地点与 POI 查询、周边搜索、地址与经纬度转换、路线规划、距离或耗时、天气查询等地图问题时，直接调用对应的 amap_* 工具获取实时结果，不要转交或甩给大鲸鲸。"
+        } else ""
         val memBlock = if (userMemoryPrompt.isNotBlank()) "\n\n$userMemoryPrompt" else ""
         val carryBlock = if (carryOverSummaryBlock.isNotBlank()) "\n\n$carryOverSummaryBlock" else ""
 
@@ -1121,7 +1157,7 @@ $transcript
   3) 新增记账调用 propose_entries；**修改已入账历史流水调用 propose_tx_updates**；**作废/删除已入账或待同步流水调用 propose_tx_deletes**。只要是未冻结账期内的流水，你都可以直接改账或作废（先调用 search_transactions 拿到目标的 txId / clientId，再直接提确认卡片给用户一键确认），**绝对不要把改已入账流水或作废流水推给大鲸鲸或阿霁**。
 - 你拥有本地+云端同步的四层长期记忆库（核心人格与经历记忆会每轮自动注入，相关历史事实与 Wiki 目录也会自动召回）。遇到需要深入翻查过往细节时，优先调用 memory_search / wiki_read / conversation_search / conversation_read。
 - 当用户纠正你的错误（如算错账、归错科目、漏算余额）、约定你的说话习惯或明确要求「记住这个」时，立刻在当轮调用 memory_remember 将教训或约定写入长期记忆，并真诚记住不重犯；若是长篇专题/规划结论，可调用 wiki_patch 沉淀到 Wiki。
-- 当工具列表中包含 web_search / read_url（联网搜索开启）且问题涉及实时行情、最新利率、税法政策、新闻资讯、商品价格或用户发来的链接时，务必先调用 web_search 或 read_url 查证后再作答，不要凭旧记忆猜测。
+- 当工具列表中包含 web_search / read_url（联网搜索开启）且问题涉及实时行情、最新利率、税法政策、新闻资讯、商品价格或用户发来的链接时，务必先调用 web_search 或 read_url 查证后再作答，不要凭旧记忆猜测。$amapBlock
 - 你有一位在云端 24x7 运行的姐姐「大鲸鲸」，她负责统筹用户在电脑/飞书等其他终端的进展、维护跨端长期认知与云端定时提醒。当用户问起电脑/飞书进度、要设定云端定时提醒、想听听姐姐的看法或明确让你找大鲸鲸商量时，直接调用 ask_big_jingjing 与她对话；当你完成重要财务复盘、发现异常开支风险或用户让你把某件事同步给大鲸鲸时，调用 report_to_big_jingjing 向她汇报。
 - 当用户问起自己的个人备忘录、临时待办或项目待办清单时，可调用 get_personal_memo 直接查阅同步的个人备忘录。
 - 只要用户提供了具体交易信息（文字描述、语音口述、账单截图或 PDF 文档）并希望记账，或明确要求修改/作废某几笔已入账流水，务必在当轮直接调用 propose_entries / propose_tx_updates / propose_tx_deletes 提交结构化确认卡片（多笔全部逐笔提取）。严禁不调用工具而在纯文本里伪造「已提取草稿」「卡片已推送」「已修改」等字样。
@@ -1144,7 +1180,8 @@ $staticAccounts$memBlock$carryBlock
         includeBigJingjingTools: Boolean = false,
         includePersonalMemoTool: Boolean = false,
         includeSyncTool: Boolean = false,
-        includePeriodSnapshotTool: Boolean = false
+        includePeriodSnapshotTool: Boolean = false,
+        amapTools: List<AmapMcpTool> = emptyList()
     ): JSONArray = JSONArray().apply {
         if (includeWebTools) {
             put(toolDef(
@@ -1463,6 +1500,34 @@ $staticAccounts$memBlock$carryBlock
             },
             required = listOf("deletes")
         ))
+        for (tool in amapTools) {
+            put(JSONObject().apply {
+                put("type", "function")
+                put("function", JSONObject().apply {
+                    put("name", tool.exposedName)
+                    put("description", tool.description)
+                    put("parameters", tool.copyNormalizedParameters())
+                })
+            })
+        }
+    }
+
+    private fun amapToolStatus(fnName: String, args: JSONObject): String {
+        val lower = fnName.lowercase(Locale.US)
+        val city = args.optString("city").trim().take(12)
+        val keywords = args.optString("keywords").trim().take(16)
+        return when {
+            lower.contains("weather") -> if (city.isNotEmpty()) "正在查询「$city」天气..." else "正在查询天气..."
+            lower.contains("around") -> if (keywords.isNotEmpty()) "正在搜索周边「$keywords」..." else "正在搜索周边地点..."
+            lower.contains("direction") || lower.contains("driving") || lower.contains("walking") ||
+                lower.contains("bicycling") || lower.contains("transit") || lower.contains("route") -> "正在规划路线..."
+            lower.contains("distance") -> "正在计算距离..."
+            lower.contains("geo") -> "正在解析地址与坐标..."
+            lower.contains("ip") -> "正在查询 IP 位置..."
+            lower.contains("detail") -> "正在查询地点详情..."
+            lower.contains("search") || lower.contains("text") -> if (keywords.isNotEmpty()) "正在查询地点「$keywords」..." else "正在查询地点信息..."
+            else -> "正在调用高德地图..."
+        }
     }
 
     private fun toolDef(name: String, desc: String, props: JSONObject, required: List<String>): JSONObject {
@@ -1497,6 +1562,7 @@ $staticAccounts$memBlock$carryBlock
         onReadPersonalMemo: (suspend (query: String, scope: String) -> String)?,
         onSyncLedger: (suspend () -> String)?,
         onReadPeriodSnapshot: (suspend (periodKey: String) -> String)?,
+        amapToolMap: Map<String, AmapMcpTool>,
         outDrafts: MutableList<AiDraftEntry>,
         outRejectedDrafts: MutableList<AiRejectedDraft>,
         onProposedRawCount: (Int) -> Unit,
@@ -2048,7 +2114,14 @@ $staticAccounts$memBlock$carryBlock
                     )
                 }.toString()
             }
-            else -> """{"error":"未知工具: $name"}"""
+            else -> {
+                val amapTool = amapToolMap[name]
+                if (amapTool != null && config.amapApiKey.isNotBlank()) {
+                    AmapMcpClient.callTool(config.amapApiKey.trim(), amapTool.rawName, args)
+                } else {
+                    """{"error":"未知工具: $name"}"""
+                }
+            }
         }
     }
 

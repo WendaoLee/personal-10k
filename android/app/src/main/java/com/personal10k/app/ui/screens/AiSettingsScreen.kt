@@ -70,23 +70,28 @@ fun AiSettingsScreen(
     initial: AiConfig,
     isTesting: Boolean,
     testResult: String?,
+    isTestingAmap: Boolean = false,
+    amapTestResult: String? = null,
     balance: DeepSeekBalanceResult?,
     isFetchingBalance: Boolean,
     balanceError: String?,
     onRefreshBalance: (AiConfig) -> Unit,
     onTest: (AiConfig) -> Unit,
+    onTestAmap: (String) -> Unit = {},
     onSave: (AiConfig) -> Unit,
     onBack: () -> Unit
 ) {
     val palette = LocalP10kPalette.current
 
     var apiKey by remember(initial) { mutableStateOf(initial.apiKey) }
+    var amapApiKey by remember(initial) { mutableStateOf(initial.amapApiKey) }
     var baseUrl by remember(initial) { mutableStateOf(initial.baseUrl) }
     var visionModel by remember(initial) { mutableStateOf(initial.visionModel) }
     var chatModel by remember(initial) { mutableStateOf(initial.chatModel) }
     var reasonerModel by remember(initial) { mutableStateOf(initial.reasonerModel) }
     var ttsVoice by remember(initial) { mutableStateOf(initial.ttsVoice) }
     var showKey by remember { mutableStateOf(false) }
+    var showAmapKey by remember { mutableStateOf(false) }
     var showAdvanced by remember {
         mutableStateOf(
             initial.baseUrl != AiConfig.DEFAULT_BASE_URL ||
@@ -102,7 +107,8 @@ fun AiSettingsScreen(
         visionModel = visionModel.trim().ifBlank { AiConfig.DEFAULT_VISION_MODEL },
         chatModel = chatModel.trim().ifBlank { AiConfig.DEFAULT_CHAT_MODEL },
         reasonerModel = reasonerModel.trim().ifBlank { AiConfig.DEFAULT_REASONER_MODEL },
-        ttsVoice = ttsVoice.ifBlank { AiConfig.DEFAULT_TTS_VOICE }
+        ttsVoice = ttsVoice.ifBlank { AiConfig.DEFAULT_TTS_VOICE },
+        amapApiKey = amapApiKey.trim()
     )
 
     // Auto-fetch balance when opening the page if a key is already configured
@@ -387,6 +393,52 @@ fun AiSettingsScreen(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(if (isTesting) "测试中..." else "测试连接并查余额", fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            // 2.5 Amap MCP Map Key Section (optional, direct client-side Streamable HTTP)
+            Column {
+                AppleSectionHeader("高德地图（可选）")
+                AppleCard(cornerRadius = 18.dp, padding = 14.dp) {
+                    OutlinedTextField(
+                        value = amapApiKey,
+                        onValueChange = { amapApiKey = it },
+                        label = { Text("高德地图 Web 服务 Key（可选）") },
+                        placeholder = { Text("填写「Web 服务」类型 Key") },
+                        supportingText = { Text("在 lbs.amap.com 申请「Web 服务」类型 Key") },
+                        singleLine = true,
+                        visualTransformation = if (showAmapKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showAmapKey = !showAmapKey }) {
+                                Icon(
+                                    imageVector = if (showAmapKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showAmapKey) "隐藏密钥" else "显示密钥"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+
+                    if (!amapTestResult.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        val ok = amapTestResult.startsWith("连接成功")
+                        Text(
+                            text = amapTestResult,
+                            fontSize = 12.5.sp,
+                            color = if (ok) palette.positive else palette.negative
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { onTestAmap(amapApiKey.trim()) },
+                        enabled = !isTestingAmap && amapApiKey.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(if (isTestingAmap) "测试中..." else "测试高德连接", fontWeight = FontWeight.Medium)
                     }
                 }
             }

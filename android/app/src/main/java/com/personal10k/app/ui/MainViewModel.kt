@@ -249,6 +249,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiConfigTestResult = MutableStateFlow<String?>(null)
     val aiConfigTestResult: StateFlow<String?> = _aiConfigTestResult.asStateFlow()
 
+    private val _isTestingAmapConfig = MutableStateFlow(false)
+    val isTestingAmapConfig: StateFlow<Boolean> = _isTestingAmapConfig.asStateFlow()
+
+    private val _amapConfigTestResult = MutableStateFlow<String?>(null)
+    val amapConfigTestResult: StateFlow<String?> = _amapConfigTestResult.asStateFlow()
+
     private val _aiBalance = MutableStateFlow<DeepSeekBalanceResult?>(null)
     val aiBalance: StateFlow<DeepSeekBalanceResult?> = _aiBalance.asStateFlow()
 
@@ -922,8 +928,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveAiConfig(cfg: AiConfig) {
+        val oldAmapKey = _aiConfig.value.amapApiKey.trim()
+        val newAmapKey = cfg.amapApiKey.trim()
         creds.saveAiConfig(cfg)
         _aiConfig.value = creds.getAiConfig()
+        if (oldAmapKey != newAmapKey) {
+            com.personal10k.app.data.ai.AmapMcpClient.invalidateCache(oldAmapKey)
+            if (newAmapKey.isNotEmpty()) {
+                com.personal10k.app.data.ai.AmapMcpClient.invalidateCache(newAmapKey)
+            }
+        }
         _banner.value = UiBanner("已保存鲸鲸配置")
         if (cfg.isConfigured) {
             fetchAiBalance(cfg)
@@ -935,6 +949,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAiConfigTestResult() {
         _aiConfigTestResult.value = null
+        _amapConfigTestResult.value = null
+    }
+
+    fun testAmapConfig(apiKey: String) {
+        if (_isTestingAmapConfig.value) return
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            _amapConfigTestResult.value = "请先填写高德地图 Web 服务 Key"
+            return
+        }
+        viewModelScope.launch {
+            _isTestingAmapConfig.value = true
+            _amapConfigTestResult.value = null
+            try {
+                val res = com.personal10k.app.data.ai.AmapMcpClient.testConnection(cleanKey)
+                val preview = res.sampleTools.take(4).joinToString("、")
+                _amapConfigTestResult.value = if (preview.isNotBlank()) {
+                    "连接成功，可用工具 ${res.toolCount} 个（$preview 等）"
+                } else {
+                    "连接成功，可用工具 ${res.toolCount} 个"
+                }
+            } catch (e: Exception) {
+                _amapConfigTestResult.value = e.message ?: "高德连接失败"
+            } finally {
+                _isTestingAmapConfig.value = false
+            }
+        }
     }
 
     fun fetchAiBalance(cfg: AiConfig = _aiConfig.value) {

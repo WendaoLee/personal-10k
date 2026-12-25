@@ -250,6 +250,8 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
     val isAiSending by vm.isAiSending.collectAsState()
     val isTestingAiConfig by vm.isTestingAiConfig.collectAsState()
     val aiConfigTestResult by vm.aiConfigTestResult.collectAsState()
+    val isTestingAmapConfig by vm.isTestingAmapConfig.collectAsState()
+    val amapConfigTestResult by vm.amapConfigTestResult.collectAsState()
     val aiBalance by vm.aiBalance.collectAsState()
     val isFetchingAiBalance by vm.isFetchingAiBalance.collectAsState()
     val aiBalanceError by vm.aiBalanceError.collectAsState()
@@ -316,11 +318,14 @@ private fun Personal10KAppRoot(vm: MainViewModel) {
                 initial = aiConfig,
                 isTesting = isTestingAiConfig,
                 testResult = aiConfigTestResult,
+                isTestingAmap = isTestingAmapConfig,
+                amapTestResult = amapConfigTestResult,
                 balance = aiBalance,
                 isFetchingBalance = isFetchingAiBalance,
                 balanceError = aiBalanceError,
                 onRefreshBalance = vm::fetchAiBalance,
                 onTest = vm::testAiConfig,
+                onTestAmap = vm::testAmapConfig,
                 onSave = {
                     vm.saveAiConfig(it)
                     vm.clearAiConfigTestResult()
